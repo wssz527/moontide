@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Moontide HarmonyOS remote control entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Moontide remote control entry ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "月引"
+    }
+  ]
+}

@@ -1,0 +1,124 @@
+{
+  "routerMap": [
+    {
+      "name": "feat_settings/center",
+      "pageSourceFile": "src/main/ets/pages/SettingsCenterRoutePage.ets",
+      "buildFunction": "settingsCenterRouteBuilder",
+      "data": {
+        "description": "Settings home with flattened phone preferences, MCP toggle group and computer navigation entries"
+      }
+    },
+    {
+      "name": "feat_settings/account",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsAccountRouteBuilder",
+      "data": {
+        "description": "Account profile, quota usage card and saved accounts list"
+      }
+    },
+    {
+      "name": "feat_settings/about",
+      "pageSourceFile": "src/main/ets/pages/SettingsAboutRoutePage.ets",
+      "buildFunction": "settingsAboutRouteBuilder",
+      "data": {
+        "description": "About page with brand statement, update check, feedback and legal links"
+      }
+    },
+    {
+      "name": "feat_settings/feedback",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsFeedbackRouteBuilder",
+      "data": {
+        "description": "Feedback and sanitized diagnostics export subpage"
+      }
+    },
+    {
+      "name": "feat_settings/user_agreement",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsUserAgreementRouteBuilder",
+      "data": {
+        "description": "Full user agreement reading subpage"
+      }
+    },
+    {
+      "name": "feat_settings/privacy_policy",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsPrivacyPolicyRouteBuilder",
+      "data": {
+        "description": "Full privacy policy reading subpage"
+      }
+    },
+    {
+      "name": "feat_settings/developer",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsDeveloperRouteBuilder",
+      "data": {
+        "description": "Developer options, debug scenarios, posture simulation and protocol diagnostics"
+      }
+    },
+    {
+      "name": "feat_settings/defaults",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsDefaultsRouteBuilder",
+      "data": {
+        "description": "Agent and session defaults, thinking effort, secondary model, permission mode and providers entry"
+      }
+    },
+    {
+      "name": "feat_settings/default_model",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsDefaultModelRouteBuilder",
+      "data": {
+        "description": "Default model selection subpage with search, favorites and provider groups"
+      }
+    },
+    {
+      "name": "feat_settings/secondary_model",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsSecondaryModelRouteBuilder",
+      "data": {
+        "description": "Subagent default model selection subpage restricted to secondary model pool"
+      }
+    },
+    {
+      "name": "feat_settings/providers",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsProvidersRouteBuilder",
+      "data": {
+        "description": "Model providers management and preset catalog subpage"
+      }
+    },
+    {
+      "name": "feat_settings/devices",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsDevicesRouteBuilder",
+      "data": {
+        "description": "Controlled computer, remote tunnel, SSH hosts and session maintenance entries"
+      }
+    },
+    {
+      "name": "feat_settings/ssh_host_editor",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsSshHostEditorRouteBuilder",
+      "data": {
+        "description": "Create or edit an SSH host configuration subpage"
+      }
+    },
+    {
+      "name": "feat_settings/archived_sessions",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsArchivedSessionsRouteBuilder",
+      "data": {
+        "description": "Archived sessions restore and delete subpage"
+      }
+    },
+    {
+      "name": "feat_settings/cleanup_sessions",
+      "pageSourceFile": "src/main/ets/pages/SettingsSubpagesRoutePage.ets",
+      "buildFunction": "settingsCleanupSessionsRouteBuilder",
+      "data": {
+        "description": "Batch archive sessions filter and execution subpage"
+      }
+    }
+  ]
+}

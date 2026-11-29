@@ -1,0 +1,13 @@
+{
+  "name": "@kimi/feat_chat",
+  "version": "1.0.0",
+  "description": "Kimi Code HarmonyOS streaming conversation, tool cards and approval bar module",
+  "main": "Index.ets",
+  "author": "kimi",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@kimi/core_design": "file:../../commons/core_design",
+    "@kimi/core_network": "file:../../commons/core_network",
+    "@kimi/core_storage": "file:../../commons/core_storage"
+  }
+}

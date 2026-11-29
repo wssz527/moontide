@@ -1,0 +1,12 @@
+{
+  "module": {
+    "name": "feat_workspace",
+    "type": "har",
+    "routerMap": "$profile:route_map",
+    "deviceTypes": [
+      "phone",
+      "tablet",
+      "2in1"
+    ]
+  }
+}

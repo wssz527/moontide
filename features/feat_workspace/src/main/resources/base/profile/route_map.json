@@ -1,0 +1,12 @@
+{
+  "routerMap": [
+    {
+      "name": "feat_workspace/file_preview",
+      "pageSourceFile": "src/main/ets/pages/FilePreviewRoutePage.ets",
+      "buildFunction": "filePreviewRouteBuilder",
+      "data": {
+        "description": "Remote multi-format file preview with quote-to-chat and diff shortcuts"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "routerMap": [
+    {
+      "name": "feat_devices/detail",
+      "pageSourceFile": "src/main/ets/pages/DeviceDetailRoutePage.ets",
+      "buildFunction": "deviceDetailRouteBuilder",
+      "data": {
+        "description": "Device metadata, remote tunnel, managed workspace trust and SSH host status"
+      }
+    }
+  ]
+}

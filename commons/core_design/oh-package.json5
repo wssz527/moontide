@@ -1,0 +1,9 @@
+{
+  "name": "@kimi/core_design",
+  "version": "1.0.0",
+  "description": "Kimi Code HarmonyOS design tokens, MaterialGate, dual-axis breakpoints and motion awareness",
+  "main": "Index.ets",
+  "author": "kimi",
+  "license": "Apache-2.0",
+  "dependencies": {}
+}

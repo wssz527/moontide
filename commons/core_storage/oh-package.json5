@@ -1,0 +1,9 @@
+{
+  "name": "@kimi/core_storage",
+  "version": "1.0.0",
+  "description": "Kimi Code HarmonyOS PersistenceV2 preferences and storage capability stubs",
+  "main": "Index.ets",
+  "author": "kimi",
+  "license": "Apache-2.0",
+  "dependencies": {}
+}

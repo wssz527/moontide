@@ -1,0 +1,13 @@
+{
+  "name": "@kimi/feat_workspace",
+  "version": "1.0.0",
+  "description": "Kimi Code HarmonyOS 3-tab workspace (Diff / Files / Tasks) with :btw read-only side-chat modal",
+  "main": "Index.ets",
+  "author": "kimi",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@kimi/core_design": "file:../../commons/core_design",
+    "@kimi/core_network": "file:../../commons/core_network",
+    "@kimi/core_storage": "file:../../commons/core_storage"
+  }
+}

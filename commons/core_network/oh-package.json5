@@ -1,0 +1,9 @@
+{
+  "name": "@kimi/core_network",
+  "version": "1.0.0",
+  "description": "Kimi Code HarmonyOS remote protocol models, IRemoteDataSource contract, WorkspaceFocusStore and MockRemoteDataSource",
+  "main": "Index.ets",
+  "author": "kimi",
+  "license": "Apache-2.0",
+  "dependencies": {}
+}

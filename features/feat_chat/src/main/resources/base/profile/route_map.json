@@ -1,0 +1,12 @@
+{
+  "routerMap": [
+    {
+      "name": "feat_chat/session_info",
+      "pageSourceFile": "src/main/ets/pages/ChatSessionInfoRoutePage.ets",
+      "buildFunction": "chatSessionInfoRouteBuilder",
+      "data": {
+        "description": "Chat session metadata, context usage and fork/compact/undo actions"
+      }
+    }
+  ]
+}

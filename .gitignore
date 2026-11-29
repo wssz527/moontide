@@ -1,0 +1,31 @@
+# HarmonyOS / DevEco Studio
+.hvigor/
+.idea/
+.cxx/
+.preview/
+.test/
+oh_modules/
+**/oh_modules/
+build/
+**/build/
+BuildProfile.ets
+**/BuildProfile.ets
+local.properties
+*.hsp
+*.hap
+*.app
+*.har.bak
+
+# Sensitive captures (may contain real session cookies / bearer tokens)
+*.har
+DOCS/samples/raw-captures/
+
+# Working scratch files
+work/
+.tower/
+
+# macOS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/

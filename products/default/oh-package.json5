@@ -1,0 +1,17 @@
+{
+  "name": "default",
+  "version": "1.0.0",
+  "description": "Kimi Code HarmonyOS Entry HAP shell and adaptive multi-form-factor entry",
+  "main": "",
+  "author": "kimi",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@kimi/core_design": "file:../../commons/core_design",
+    "@kimi/core_network": "file:../../commons/core_network",
+    "@kimi/core_storage": "file:../../commons/core_storage",
+    "@kimi/feat_devices": "file:../../features/feat_devices",
+    "@kimi/feat_chat": "file:../../features/feat_chat",
+    "@kimi/feat_workspace": "file:../../features/feat_workspace",
+    "@kimi/feat_settings": "file:../../features/feat_settings"
+  }
+}

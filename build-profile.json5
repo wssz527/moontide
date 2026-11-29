@@ -1,0 +1,71 @@
+{
+  "app": {
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compileSdkVersion": "26.0.0",
+        "targetSdkVersion": "26.0.0",
+        "compatibleSdkVersion": "6.1.0(23)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "default",
+      "srcPath": "./products/default",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "core_design",
+      "srcPath": "./commons/core_design"
+    },
+    {
+      "name": "core_network",
+      "srcPath": "./commons/core_network"
+    },
+    {
+      "name": "core_storage",
+      "srcPath": "./commons/core_storage"
+    },
+    {
+      "name": "feat_devices",
+      "srcPath": "./features/feat_devices"
+    },
+    {
+      "name": "feat_chat",
+      "srcPath": "./features/feat_chat"
+    },
+    {
+      "name": "feat_workspace",
+      "srcPath": "./features/feat_workspace"
+    },
+    {
+      "name": "feat_settings",
+      "srcPath": "./features/feat_settings"
+    }
+  ]
+}
