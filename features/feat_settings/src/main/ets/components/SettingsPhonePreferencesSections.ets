@@ -344,6 +344,7 @@ export struct SettingsPhonePreferencesSections {
             : '重启应用后可能恢复原值，请重试保存。',
           actionLabel: '重试',
           isDark: this.focus.isDarkTheme(),
+          fontScale: this.prefs.appFontScale,
           onAction: (): void => {
             this.verifyPersisted();
           }

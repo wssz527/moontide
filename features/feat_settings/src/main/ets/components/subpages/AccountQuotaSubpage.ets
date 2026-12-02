@@ -1,4 +1,5 @@
 import {
+  formatQuotaResetHint,
   getKimiPalette,
   KimiColorPalette,
   KimiSpacing,
@@ -623,13 +624,13 @@ export struct AccountQuotaSubpage {
       this.has5h = true;
       this.ratio5h = quota.usages.limit5h.usedRatio;
       const reset: string = quota.usages.limit5h.resetAt ?? '';
-      this.reset5h = reset.length > 0 ? `重置 ${reset}` : '';
+      this.reset5h = formatQuotaResetHint(reset);
     }
     if (quota.usages.limit7d !== undefined) {
       this.has7d = true;
       this.ratio7d = quota.usages.limit7d.usedRatio;
       const reset: string = quota.usages.limit7d.resetAt ?? '';
-      this.reset7d = reset.length > 0 ? `重置 ${reset}` : '';
+      this.reset7d = formatQuotaResetHint(reset);
     }
     if (quota.usages.monthTotal !== undefined) {
       this.hasMonth = true;

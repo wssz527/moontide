@@ -69,6 +69,8 @@ export class SessionSummary {
   @Trace updatedAt: string = '';
   @Trace activity: SessionActivity = 'idle';
   @Trace pendingInteraction: PendingInteractionKind = 'none';
+  activityReported?: boolean;
+  pendingInteractionReported?: boolean;
   @Trace lastTurnOutcome?: TurnOutcome;
   @Trace archived: boolean = false;
   @Trace archivedAt: string = '';
@@ -207,6 +209,14 @@ export interface UndoTurnRequest {
   turnId: string;
   agentId?: string;
 }
+
+export interface RatingAppearance {
+  id: string;
+  survey: 'session' | 'long_context';
+}
+
+export type RatingResponse = 'bad' | 'fine' | 'good' | 'dismissed';
+export type RatingEvent = 'shown' | 'abandon' | RatingResponse;
 
 export interface UndoTurnResult {
   removedTurnIds: string[];

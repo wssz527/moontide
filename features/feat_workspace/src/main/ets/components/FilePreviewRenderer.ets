@@ -23,20 +23,22 @@ import {
   buildDiffRenderRows,
   CodeLine,
   CodeToken,
+  describeWorkspaceError,
   DiffHunk,
   DiffLine,
   DiffLineKind,
   DiffRenderRow,
   formatByteSize,
-  HtmlSummary,
   InlineSegment,
   MarkdownBlock,
   ParsedDiff,
   PdfPageSummary,
   PreviewDocument,
   splitInlineSegments,
+  WorkspaceErrorInfo,
   WorkspaceFileFormat
 } from './WorkspaceModels';
+import { OfflineMarkupKind, OfflineMarkupPreview } from './OfflineMarkupPreview';
 import { WsBadge } from './WorkspaceUiKit';
 
 const MONO_FONT: string = 'HarmonyOS Sans Mono';
@@ -51,13 +53,14 @@ export struct FilePreviewRenderer {
   @Param snapshot?: RemoteSourceSnapshot = undefined;
 
   @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
-  @Local private htmlShowSource: boolean = false;
+  @Local private markupShowSource: boolean = false;
   @Local private expandedPdfPages: number[] = [1];
 
   @Local private previewImage?: image.PixelMap = undefined;
   @Local private pdfController?: pdfViewManager.PdfController = undefined;
   @Local private binaryLoading: boolean = false;
   @Local private binaryError: string = '';
+  @Local private binaryErrorRetryable: boolean = true;
   private readonly codeVerticalScroller: Scroller = new Scroller();
   private highlightScrollTimer: number = -1;
   private binaryRevision: number = 0;
@@ -79,7 +82,7 @@ export struct FilePreviewRenderer {
 
   @Monitor('doc', 'snapshot')
   onDocumentChanged(): void {
-    this.htmlShowSource = false;
+    this.markupShowSource = false;
     this.expandedPdfPages = [1];
     this.scheduleScrollToHighlightLine();
     void this.loadBinaryPreview();
@@ -114,6 +117,7 @@ export struct FilePreviewRenderer {
     this.binaryRevision += 1;
     this.binaryLoading = false;
     this.binaryError = '';
+    this.binaryErrorRetryable = true;
     if (this.previewImage !== undefined) {
       void this.previewImage.release().catch(() => undefined);
       this.previewImage = undefined;
@@ -151,6 +155,7 @@ export struct FilePreviewRenderer {
     const cacheDir: string = this.getUIContext().getHostContext()?.cacheDir ?? '';
     if (format === 'pdf' && (!canIUse('SystemCapability.OfficeService.PDFService.Core') || cacheDir.length === 0)) {
       this.binaryError = '当前设备无法预览 PDF，可下载后打开。';
+      this.binaryErrorRetryable = false;
       return;
     }
     const revision: number = this.binaryRevision;
@@ -202,9 +207,15 @@ export struct FilePreviewRenderer {
           }
         }
       }
-    } catch (_err) {
+    } catch (err) {
       if (this.isCurrentPreview(revision, snapshot)) {
-        this.binaryError = '预览加载失败，可重试或下载后打开。';
+        const info: WorkspaceErrorInfo = describeWorkspaceError(
+          err as Error,
+          '预览加载失败',
+          '可重试或下载后打开。'
+        );
+        this.binaryError = `${info.title}：${info.description}`;
+        this.binaryErrorRetryable = info.retryable;
       }
     } finally {
       if (revision === this.binaryRevision && this.pdfController === undefined) {
@@ -670,86 +681,17 @@ export struct FilePreviewRenderer {
   }
 
   @Builder
-  private renderHtmlStructure(summary: HtmlSummary): void {
-    Column({ space: KimiSpacing.XS }) {
-      Row({ space: KimiSpacing.XS }) {
-        WsBadge({ label: '原生结构预览', tone: 'green', isDark: this.isDark })
-        WsBadge({ label: `${summary.tagCount} 标签`, tone: 'neutral', isDark: this.isDark })
-        WsBadge({ label: `${summary.linkCount} 链接`, tone: 'neutral', isDark: this.isDark })
-        WsBadge({ label: `${summary.imageCount} 图片`, tone: 'neutral', isDark: this.isDark })
-      }
-      .width('100%')
-
-      if (summary.title.length > 0) {
-        Text(summary.title)
-          .fontSize(scaleFontSize(this.compact ? KimiTypography.BODY : KimiTypography.TITLE_SM, this.prefs.appFontScale))
-          .lineHeight(scaleLineHeight(this.compact ? 20 : 22, this.prefs.appFontScale))
-          .fontWeight(600)
-          .fontColor(this.palette().textPrimary)
-          .width('100%')
-      }
-
-      Repeat(summary.headings)
-        .each((repeatItem: RepeatItem<string>) => {
-          Text(repeatItem.item)
-            .fontSize(scaleFontSize(repeatItem.index === 0 ? KimiTypography.BODY : KimiTypography.CAPTION,
-              this.prefs.appFontScale))
-            .lineHeight(scaleLineHeight(repeatItem.index === 0 ? 20 : 18, this.prefs.appFontScale))
-            .fontWeight(repeatItem.index === 0 ? 600 : FontWeight.Medium)
-            .fontColor(this.palette().textPrimary)
-            .width('100%')
-        })
-        .key((heading: string, index: number) => `${this.doc.path}#hh-${index}`)
-
-      Repeat(summary.paragraphs)
-        .each((repeatItem: RepeatItem<string>) => {
-          Text(repeatItem.item)
-            .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontColor(this.palette().textSecondary)
-            .lineHeight(scaleLineHeight(19, this.prefs.appFontScale))
-            .width('100%')
-        })
-        .key((paragraph: string, index: number) => `${this.doc.path}#p-${index}`)
-
-      Repeat(summary.buttons)
-        .each((repeatItem: RepeatItem<string>) => {
-        Text(repeatItem.item)
-          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().primaryOnBrand)
-          .textAlign(TextAlign.Center)
-          .padding({ left: 16, right: 16, top: 7, bottom: 7 })
-          .borderRadius(KimiRadius.PILL)
-          .backgroundColor(this.palette().primaryBrand)
-        })
-        .key((button: string, index: number) => `${this.doc.path}#b-${index}`)
-
-      if (summary.headings.length === 0 && summary.paragraphs.length === 0 && summary.buttons.length === 0) {
-        Text('未从该 HTML 中提取到可结构化的标题、段落或按钮节点。')
-          .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontColor(this.palette().textTertiary)
-          .width('100%')
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(KimiSpacing.SM)
-    .borderRadius(KimiRadius.SM)
-    .backgroundColor(this.palette().surfaceSubtle)
-  }
-
-  @Builder
-  private renderHtml(): void {
+  private renderMarkupPreview(kind: OfflineMarkupKind, previewLabel: string): void {
     Column({ space: KimiSpacing.XS }) {
       Row() {
         Scroll() {
           Row({ space: KimiSpacing.XS }) {
             WsBadge({
-              label: this.htmlShowSource ? '源码视图' : '结构视图',
+              label: this.markupShowSource ? '源码视图' : previewLabel,
               tone: 'neutral',
               isDark: this.isDark
             })
-            Text(this.htmlShowSource ? '切换为渲染结构' : '查看源码')
+            Text(this.markupShowSource ? previewLabel : '查看源码')
               .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
               .fontColor(this.palette().accentLink)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -757,24 +699,41 @@ export struct FilePreviewRenderer {
               .backgroundColor(this.palette().surfaceSubtle)
               .onClick(() => {
                 this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
-                  this.htmlShowSource = !this.htmlShowSource;
+                  this.markupShowSource = !this.markupShowSource;
                 });
               })
           }
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
+        .align(Alignment.Start)
         .layoutWeight(1)
       }
       .width('100%')
 
-      if (this.htmlShowSource) {
+      if (this.markupShowSource) {
         this.renderCodeBlock(this.doc.codeLines, true)
       } else {
-        this.renderHtmlStructure(this.doc.htmlSummary)
+        OfflineMarkupPreview({
+          kind: kind,
+          source: this.doc.content,
+          isDark: this.isDark,
+          compact: this.compact,
+          fullScreen: this.fullScreen
+        })
       }
     }
     .width('100%')
+  }
+
+  @Builder
+  private renderHtml(): void {
+    this.renderMarkupPreview('html', '网页预览')
+  }
+
+  @Builder
+  private renderSvg(): void {
+    this.renderMarkupPreview('svg', '矢量图预览')
   }
 
   private pdfPageLabel(page: PdfPageSummary): string {
@@ -879,12 +838,14 @@ export struct FilePreviewRenderer {
           .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
           .fontColor(this.palette().textSecondary)
           .layoutWeight(1)
-        Text('重试')
-          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-          .fontColor(this.palette().accentLink)
-          .onClick(() => {
-            void this.loadBinaryPreview();
-          })
+        if (this.binaryErrorRetryable) {
+          Text('重试')
+            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+            .fontColor(this.palette().accentLink)
+            .onClick(() => {
+              void this.loadBinaryPreview();
+            })
+        }
       }
       .width('100%')
       .padding(KimiSpacing.SM)
@@ -961,6 +922,8 @@ export struct FilePreviewRenderer {
         this.renderCsv()
       } else if (this.doc.format === 'html') {
         this.renderHtml()
+      } else if (this.doc.format === 'svg') {
+        this.renderSvg()
       } else if (this.doc.format === 'pdf') {
         this.renderPdf()
       } else if (this.doc.format === 'image') {

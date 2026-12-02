@@ -19,8 +19,10 @@ export interface DevicesSidebarSnapshot {
   archivedSessions: SessionSummary[];
   activeHasMore: boolean;
   activeNextPageToken: string;
+  activeLoadedPages?: number;
   archivedHasMore: boolean;
   archivedNextPageToken: string;
+  archivedLoadedPages?: number;
   quota: DevicesSidebarQuotaSnapshot;
   filterTab: SessionFilterTab;
   collapsedWorkspaceIds: string[];

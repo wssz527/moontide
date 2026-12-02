@@ -222,6 +222,13 @@ class SideChatLiveRecord {
   readonly provisionalItemIds: Set<string> = new Set<string>();
   readonly itemRevisions: Map<string, number> = new Map<string, number>();
   readonly itemTurnIds: Map<string, string> = new Map<string, string>();
+  readonly turnOrdinals: Map<string, number> = new Map<string, number>();
+  readonly hiddenItemIds: Set<string> = new Set<string>();
+  readonly removedItemIds: Set<string> = new Set<string>();
+  readonly removedTurnIds: Set<string> = new Set<string>();
+  boundaryTurnId: string = '';
+  boundaryOrdinal?: number;
+  latestHistoryOrdinal: number = -1;
 
   constructor(
     scopeKey: string,
@@ -497,7 +504,7 @@ export class SideChatKeepAliveController {
         permissionMode: effectivePermission
       };
 
-      const lifecycleBeforeSubmit: number = record.turnLifecycleSeq;
+      const lifecycleBeforeSubmit: number = ++record.turnLifecycleSeq;
       record.awaitingNewTurnAfterSubmit = true;
       const queued: PromptQueueItem = await record.snapshot.source.submitPrompt(
         record.snapshot.sessionId,
@@ -529,7 +536,7 @@ export class SideChatKeepAliveController {
         record.view.generating = true;
       }
       this.syncDraft(record);
-      await this.reloadTurns(record);
+      void this.reloadTurns(record);
     } catch (_err) {
       if (!record.closed && record.generation === generation && this.isRecordCurrent(record)) {
         record.awaitingNewTurnAfterSubmit = false;
@@ -684,7 +691,8 @@ export class SideChatKeepAliveController {
   }
 
   private isRecordCurrent(record: SideChatLiveRecord): boolean {
-    return !record.closed && this.deps.isRemoteSourceCurrent(record.snapshot, false);
+    return !record.closed && record.scopeKey === this.deps.getFocus().getActiveSideChatScopeKey() &&
+      this.deps.isRemoteSourceCurrent(record.snapshot, false);
   }
 
   private refreshChannelReadiness(record: SideChatLiveRecord): void {
@@ -938,13 +946,16 @@ export class SideChatKeepAliveController {
       if (turnsFrame.sessionId !== sessionId || turnsFrame.agentId !== btwAgentId) {
         return;
       }
-      this.applyRawTurns(record, turnsFrame.turns, record.streamRevision, record.turnLifecycleSeq);
+      void this.reloadTurns(record, { turns: turnsFrame.turns, hasMore: turnsFrame.hasMore });
       return;
     }
 
     if (frame.type === 'turn.started') {
       const turnFrame: WsTurnFrame = frame;
       if (turnFrame.sessionId !== sessionId || turnFrame.agentId !== btwAgentId) {
+        return;
+      }
+      if (!this.acceptTurnFrame(record, turnFrame.turn) || record.knownEndedTurnIds.has(turnFrame.turn.turnId)) {
         return;
       }
       record.turnLifecycleSeq += 1;
@@ -980,11 +991,14 @@ export class SideChatKeepAliveController {
       if (turnFrame.sessionId !== sessionId || turnFrame.agentId !== btwAgentId) {
         return;
       }
+      if (!this.acceptTurnFrame(record, turnFrame.turn) || record.knownEndedTurnIds.has(turnFrame.turn.turnId)) {
+        return;
+      }
       record.turnLifecycleSeq += 1;
-      record.awaitingNewTurnAfterSubmit = false;
       record.knownEndedTurnIds.add(turnFrame.turn.turnId);
       record.view.retryHint = '';
       if (record.activeTurnId.length === 0 || record.activeTurnId === turnFrame.turn.turnId) {
+        record.awaitingNewTurnAfterSubmit = false;
         record.activeTurnId = '';
         record.view.generating = false;
       }
@@ -992,6 +1006,7 @@ export class SideChatKeepAliveController {
         const current: TurnItemState = record.view.items[i];
         if (record.itemTurnIds.get(current.itemId) === turnFrame.turn.turnId && current.status === 'running') {
           current.status = 'ended';
+          record.itemRevisions.set(current.itemId, ++record.streamRevision);
           if (current.outcome === undefined && turnFrame.turn.outcome !== undefined) {
             current.outcome = turnFrame.turn.outcome;
           }
@@ -1094,6 +1109,13 @@ export class SideChatKeepAliveController {
     }
   }
 
+  private acceptTurnFrame(record: SideChatLiveRecord, turn: WsTurnMetadataSnapshot): boolean {
+    if (turn.ordinal !== undefined) {
+      record.turnOrdinals.set(turn.turnId, turn.ordinal);
+    }
+    return !this.isHiddenHistoryItem(record, turn.turnId, '');
+  }
+
   private itemIndexOf(record: SideChatLiveRecord, itemId: string): number {
     for (let i: number = 0; i < record.view.items.length; i++) {
       if (record.view.items[i].itemId === itemId) {
@@ -1104,7 +1126,8 @@ export class SideChatKeepAliveController {
   }
 
   private applyItemDelta(record: SideChatLiveRecord, frame: WsItemDeltaFrame): void {
-    if (frame.delta.length === 0) {
+    if (frame.delta.length === 0 || record.knownEndedTurnIds.has(frame.turnId) ||
+      this.isHiddenHistoryItem(record, frame.turnId, frame.itemId)) {
       return;
     }
     const index: number = this.itemIndexOf(record, frame.itemId);
@@ -1131,6 +1154,7 @@ export class SideChatKeepAliveController {
       record.view.items = record.view.items.concat([created]);
       record.view.generating = true;
       record.awaitingNewTurnAfterSubmit = false;
+      record.turnLifecycleSeq += 1;
       record.view.contentRevision += 1;
       this.syncDraft(record);
       if (!record.pendingReconcileItems.has(created.itemId)) {
@@ -1168,11 +1192,21 @@ export class SideChatKeepAliveController {
     isStarted: boolean
   ): void {
     if (item.type === 'system' && item.systemKind === 'fork_boundary') {
+      if (!record.view.lastBoundarySeen) {
+        record.boundaryTurnId = turnId;
+        for (let i: number = 0; i < record.view.items.length; i++) {
+          record.hiddenItemIds.add(record.view.items[i].itemId);
+        }
+        record.view.items = [];
+        record.view.contentRevision += 1;
+      }
       record.view.lastBoundarySeen = true;
+      record.hiddenItemIds.add(item.itemId);
       this.syncDraft(record);
       return;
     }
-    if (!isSideChatVisibleItem(item)) {
+    if (!isSideChatVisibleItem(item) || this.isHiddenHistoryItem(record, turnId, item.itemId) ||
+      (isStarted && record.knownEndedTurnIds.has(turnId))) {
       return;
     }
     record.provisionalItemIds.delete(item.itemId);
@@ -1187,6 +1221,7 @@ export class SideChatKeepAliveController {
       this.updateItem(record.view.items[index], item, true);
     }
     if (isStarted && item.status === 'running') {
+      record.turnLifecycleSeq += 1;
       record.view.generating = true;
       record.awaitingNewTurnAfterSubmit = false;
       if (turnId.length > 0) {
@@ -1198,6 +1233,9 @@ export class SideChatKeepAliveController {
   }
 
   private applyItemPatch(record: SideChatLiveRecord, frame: WsItemUpdatedFrame): void {
+    if (this.isHiddenHistoryItem(record, frame.turnId, frame.itemId)) {
+      return;
+    }
     const index: number = this.itemIndexOf(record, frame.itemId);
     if (index < 0) {
       void this.reloadTurns(record);
@@ -1243,6 +1281,7 @@ export class SideChatKeepAliveController {
   }
 
   private removeItemById(record: SideChatLiveRecord, itemId: string): void {
+    record.removedItemIds.add(itemId);
     const index: number = this.itemIndexOf(record, itemId);
     if (index < 0) {
       return;
@@ -1278,6 +1317,7 @@ export class SideChatKeepAliveController {
     }
     for (let i: number = 0; i < turnIds.length; i++) {
       record.knownEndedTurnIds.delete(turnIds[i]);
+      record.removedTurnIds.add(turnIds[i]);
     }
     if (record.activeTurnId.length > 0 && removedSet.has(record.activeTurnId)) {
       record.activeTurnId = '';
@@ -1320,97 +1360,154 @@ export class SideChatKeepAliveController {
     target.durationMs = incoming.durationMs;
   }
 
-  private async reloadTurns(record: SideChatLiveRecord): Promise<void> {
-    if (record.closed || !this.isRecordCurrent(record) || record.view.btwAgentId.length === 0) {
+  private isHiddenHistoryItem(record: SideChatLiveRecord, turnId: string, itemId: string): boolean {
+    const ordinal: number | undefined = record.turnOrdinals.get(turnId);
+    return record.hiddenItemIds.has(itemId) || record.removedItemIds.has(itemId) ||
+      record.removedTurnIds.has(turnId) || (record.boundaryOrdinal !== undefined && ordinal !== undefined &&
+        ordinal < record.boundaryOrdinal);
+  }
+
+  private async reloadTurns(record: SideChatLiveRecord, initialPage?: AgentTurnsPage): Promise<void> {
+    if (!this.isRecordCurrent(record) || record.view.btwAgentId.length === 0) {
       return;
     }
     const seq: number = ++record.historySeq;
     const streamRevision: number = record.streamRevision;
     const lifecycleSeq: number = record.turnLifecycleSeq;
-    const generation: number = record.generation;
     try {
-      const page: AgentTurnsPage = await record.snapshot.source.listAgentTurns(
-        record.snapshot.sessionId,
-        record.view.btwAgentId,
-        undefined,
-        undefined,
-        record.snapshot.hostId
-      );
-      if (record.closed || record.generation !== generation || !this.isRecordCurrent(record) ||
-        seq !== record.historySeq) {
+      const page: AgentTurnsPage = initialPage ?? await this.readHistoryPage(record);
+      if (seq !== record.historySeq || !this.isRecordCurrent(record)) {
         return;
       }
-      this.applyRawTurns(record, page.turns, streamRevision, lifecycleSeq);
+      let turns: ConversationTurnState[] = page.turns;
+      let partial: boolean = page.hasMore === true;
+      const startedPartial: boolean = partial;
+      while (partial && !hasForkBoundaryItem(turns) && !this.overlapsKnownSideHistory(record, turns)) {
+        const oldest: number = turns[0]?.ordinal ?? -1;
+        if (oldest <= 0) {
+          throw new Error('Missing side chat history cursor');
+        }
+        const earlier: AgentTurnsPage = await this.readHistoryPage(record, oldest);
+        if (seq !== record.historySeq || !this.isRecordCurrent(record)) {
+          return;
+        }
+        const preceding: ConversationTurnState[] = earlier.turns.filter(
+          (turn: ConversationTurnState): boolean => turn.ordinal < oldest);
+        if (preceding.length === 0 && earlier.hasMore) {
+          throw new Error('Side chat history cursor did not advance');
+        }
+        turns = preceding.concat(turns);
+        partial = earlier.hasMore;
+      }
+      const hasBoundary: boolean = hasForkBoundaryItem(turns);
+      const overlaps: boolean = this.overlapsKnownSideHistory(record, turns);
+      if (!hasBoundary && !overlaps && (startedPartial || record.view.lastBoundarySeen)) {
+        throw new Error('Missing side chat history boundary');
+      }
+      this.applyRawTurns(record, turns, partial || overlaps, streamRevision, lifecycleSeq);
       if (record.view.errorKind === 'history') {
         this.clearError(record);
       }
     } catch (_err) {
-      if (!record.closed && record.generation === generation && this.isRecordCurrent(record) &&
-        seq === record.historySeq && record.view.errorKind !== 'send' && record.view.errorKind !== 'turn') {
+      if (seq === record.historySeq && this.isRecordCurrent(record) &&
+        record.view.errorKind !== 'send' && record.view.errorKind !== 'turn') {
         record.view.errorKind = 'history';
         record.view.errorText = '侧边提问记录读取失败，可重试。';
       }
     }
   }
 
+  private readHistoryPage(record: SideChatLiveRecord, beforeOrdinal?: number): Promise<AgentTurnsPage> {
+    return record.snapshot.source.listAgentTurns(record.snapshot.sessionId, record.view.btwAgentId,
+      beforeOrdinal, undefined, record.snapshot.hostId);
+  }
+
+  private overlapsKnownSideHistory(record: SideChatLiveRecord, turns: ConversationTurnState[]): boolean {
+    const oldest: number | undefined = turns[0]?.ordinal;
+    return oldest !== undefined && record.boundaryOrdinal !== undefined && oldest > record.boundaryOrdinal &&
+      oldest <= record.latestHistoryOrdinal + 1;
+  }
+
   private applyRawTurns(
     record: SideChatLiveRecord,
     rawTurns: ConversationTurnState[],
+    partial: boolean,
     streamRevision: number,
     lifecycleSeq: number
   ): void {
-    if (hasForkBoundaryItem(rawTurns)) {
-      record.view.lastBoundarySeen = true;
-    }
+    const hasBoundary: boolean = hasForkBoundaryItem(rawTurns);
     const visibleTurns: ConversationTurnState[] = filterSideChatVisibleTurns(rawTurns);
+    const visibleItemIds: Set<string> = new Set<string>();
+    for (let i: number = 0; i < visibleTurns.length; i++) {
+      const items: TurnItemState[] = visibleTurns[i].items;
+      for (let j: number = 0; j < items.length; j++) {
+        visibleItemIds.add(items[j].itemId);
+      }
+    }
+    for (let i: number = 0; i < rawTurns.length; i++) {
+      const raw: ConversationTurnState = rawTurns[i];
+      record.turnOrdinals.set(raw.turnId, raw.ordinal);
+      for (let j: number = 0; j < raw.items.length; j++) {
+        const item: TurnItemState = raw.items[j];
+        if (item.type === 'system' && item.systemKind === 'fork_boundary') {
+          record.boundaryTurnId = raw.turnId;
+          record.boundaryOrdinal = raw.ordinal;
+          record.view.lastBoundarySeen = true;
+        }
+        if (hasBoundary && !visibleItemIds.has(item.itemId)) {
+          record.hiddenItemIds.add(item.itemId);
+        }
+      }
+    }
+    const oldest: number = rawTurns[0]?.ordinal ?? 0;
     const previous: Map<string, TurnItemState> = new Map<string, TurnItemState>();
     for (let i: number = 0; i < record.view.items.length; i++) {
       previous.set(record.view.items[i].itemId, record.view.items[i]);
     }
+    const prefix: TurnItemState[] = [];
     const next: TurnItemState[] = [];
     let anyRunning: boolean = false;
     let latestTurn: ConversationTurnState | undefined = undefined;
+    let activeTurnId: string = '';
     let sawNewTurnAfterSubmit: boolean = false;
+    const priorHistoryOrdinal: number = record.latestHistoryOrdinal;
 
     for (let t: number = 0; t < visibleTurns.length; t++) {
       const turn: ConversationTurnState = visibleTurns[t];
+      if (record.removedTurnIds.has(turn.turnId) || (record.boundaryOrdinal !== undefined &&
+        (turn.ordinal < record.boundaryOrdinal || (!hasBoundary && turn.ordinal === record.boundaryOrdinal)))) {
+        continue;
+      }
+      record.latestHistoryOrdinal = Math.max(record.latestHistoryOrdinal, turn.ordinal);
       latestTurn = turn;
-      if (turn.status === 'running') {
+      if (turn.status === 'running' && !record.knownEndedTurnIds.has(turn.turnId)) {
         anyRunning = true;
-        record.activeTurnId = turn.turnId;
+        activeTurnId = turn.turnId;
         sawNewTurnAfterSubmit = true;
-      } else if (!record.knownEndedTurnIds.has(turn.turnId)) {
-        sawNewTurnAfterSubmit = true;
+      } else if (turn.status === 'ended' && !record.knownEndedTurnIds.has(turn.turnId)) {
+        sawNewTurnAfterSubmit = sawNewTurnAfterSubmit || turn.ordinal >= priorHistoryOrdinal;
         record.knownEndedTurnIds.add(turn.turnId);
       }
       for (let j: number = 0; j < turn.items.length; j++) {
         const item: TurnItemState = turn.items[j];
-        if (!isSideChatVisibleItem(item)) {
+        if (!isSideChatVisibleItem(item) || this.isHiddenHistoryItem(record, turn.turnId, item.itemId)) {
           continue;
         }
-        if (turn.turnId.length > 0) {
-          record.itemTurnIds.set(item.itemId, turn.turnId);
-        }
+        record.itemTurnIds.set(item.itemId, turn.turnId);
         const current: TurnItemState | undefined = previous.get(item.itemId);
         if (current === undefined) {
-          if (item.status === 'running') {
-            anyRunning = true;
-          }
           next.push(item);
           continue;
         }
         const localRev: number = record.itemRevisions.get(item.itemId) ?? 0;
         const wasProvisional: boolean = record.provisionalItemIds.has(item.itemId);
-        if (localRev <= streamRevision) {
-          this.updateItem(current, item, true);
+        if (localRev <= streamRevision || wasProvisional) {
+          const keepStreamText: boolean = localRev > 0 && item.status === 'running' &&
+            current.text.startsWith(item.text) && current.text.length > item.text.length;
+          if (current.status !== 'ended' || item.status !== 'running') {
+            this.updateItem(current, item, !keepStreamText);
+          }
           record.provisionalItemIds.delete(item.itemId);
-        } else if (wasProvisional) {
-          const keepLongerText: boolean = current.text.length > item.text.length && item.status === 'running';
-          this.updateItem(current, item, !keepLongerText);
-          record.provisionalItemIds.delete(item.itemId);
-        }
-        if (current.status === 'running') {
-          anyRunning = true;
         }
         next.push(current);
         previous.delete(item.itemId);
@@ -1418,31 +1515,40 @@ export class SideChatKeepAliveController {
     }
 
     previous.forEach((item: TurnItemState, itemId: string): void => {
-      if ((record.itemRevisions.get(itemId) ?? 0) > streamRevision) {
-        if (item.status === 'running') {
-          anyRunning = true;
+      const turnId: string = record.itemTurnIds.get(itemId) ?? '';
+      const ordinal: number | undefined = record.turnOrdinals.get(turnId);
+      if (!this.isHiddenHistoryItem(record, turnId, itemId)) {
+        if (!hasBoundary && ((partial && ordinal !== undefined && ordinal < oldest) ||
+          (turnId.length > 0 && turnId === record.boundaryTurnId))) {
+          prefix.push(item);
+          return;
         }
-        next.push(item);
-      } else {
-        record.itemRevisions.delete(itemId);
-        record.itemTurnIds.delete(itemId);
-        record.provisionalItemIds.delete(itemId);
+        const localRev: number = record.itemRevisions.get(itemId) ?? 0;
+        if (localRev > streamRevision || (localRev > 0 &&
+          (ordinal === undefined || ordinal > (rawTurns[rawTurns.length - 1]?.ordinal ?? -1)))) {
+          next.push(item);
+          return;
+        }
       }
+      record.itemRevisions.delete(itemId);
+      record.itemTurnIds.delete(itemId);
+      record.provisionalItemIds.delete(itemId);
     });
 
-    record.view.items = next;
-    if (sawNewTurnAfterSubmit) {
-      record.awaitingNewTurnAfterSubmit = false;
-    }
-
+    record.view.items = prefix.concat(next);
     if (record.turnLifecycleSeq === lifecycleSeq) {
+      if (sawNewTurnAfterSubmit) {
+        record.awaitingNewTurnAfterSubmit = false;
+      }
       if (anyRunning) {
         record.view.generating = true;
+        record.activeTurnId = activeTurnId;
       } else if (!record.awaitingNewTurnAfterSubmit) {
         record.view.generating = false;
         record.activeTurnId = '';
       }
-      if (latestTurn !== undefined && latestTurn.status === 'ended' && hasTurnFailure(latestTurn)) {
+      if (latestTurn !== undefined && latestTurn.status === 'ended' && hasTurnFailure(latestTurn) &&
+        !record.awaitingNewTurnAfterSubmit && record.view.errorKind !== 'send') {
         const failureMsg: string = formatTurnFailureMessage(latestTurn);
         if (failureMsg.length > 0) {
           record.view.errorKind = 'turn';

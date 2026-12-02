@@ -2324,14 +2324,18 @@ export struct ComposerCapsule {
       })
 
       if (chip.badge !== 'mode') {
-        Text('×')
-          .fontSize(scaleChromeFontSize(11, this.preferences.appFontScale))
-          .fontColor(this.palette().textTertiary)
-          .padding({ left: 3, right: 1 })
-          .accessibilityText(`移除 ${chip.label}`)
-          .onClick(() => {
-            this.removeChip(chip.chipId);
-          })
+        Row() {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(10)
+            .fontColor([this.palette().textTertiary])
+        }
+        .width(24)
+        .height(24)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText(`移除 ${chip.label}`)
+        .onClick(() => {
+          this.removeChip(chip.chipId);
+        })
       }
     }
     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -2449,14 +2453,18 @@ export struct ComposerCapsule {
         this.openQuoteCommentEditor(index);
       })
 
-      Text('×')
-        .fontSize(scaleChromeFontSize(11, this.preferences.appFontScale))
-        .fontColor(this.palette().textTertiary)
-        .padding({ left: 3, right: 1 })
-        .accessibilityText('移除引用')
-        .onClick(() => {
-          this.removeQuote(index);
-        })
+      Row() {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(10)
+          .fontColor([this.palette().textTertiary])
+      }
+      .width(24)
+      .height(24)
+      .justifyContent(FlexAlign.Center)
+      .accessibilityText('移除引用')
+      .onClick(() => {
+        this.removeQuote(index);
+      })
     }
     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
     .borderRadius(KimiRadius.PILL)
@@ -2503,21 +2511,27 @@ export struct ComposerCapsule {
         .fontSize(scaleFontSize(KimiTypography.MICRO, this.preferences.appFontScale, 13))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette().accentBlue)
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+        .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+        .constraintSize({ minHeight: 36 })
         .borderRadius(KimiRadiusScale.PILL)
         .backgroundColor(this.palette().accentBlueSoft)
         .onClick(() => {
           this.applyPrediction();
         })
 
-      Text('×')
-        .fontSize(scaleChromeFontSize(12, this.preferences.appFontScale))
-        .fontColor(this.palette().textTertiary)
-        .padding({ left: 4, right: 2, top: 2, bottom: 2 })
-        .accessibilityText('关闭预测建议')
-        .onClick(() => {
-          this.cancelPrediction('dismissed');
-        })
+      Row() {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(12)
+          .fontColor([this.palette().textTertiary])
+      }
+      .width(36)
+      .height(36)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(KimiRadiusScale.PILL)
+      .accessibilityText('关闭预测建议')
+      .onClick(() => {
+        this.cancelPrediction('dismissed');
+      })
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
@@ -3082,8 +3096,8 @@ export struct ComposerCapsule {
             .fontSize(12)
             .fontColor([this.palette().textTertiary])
         }
-        .width(28)
-        .height(28)
+        .width(36)
+        .height(36)
         .justifyContent(FlexAlign.Center)
         .borderRadius(KimiRadiusScale.PILL)
         .accessibilityText('关闭 Skill 联想')
@@ -3134,88 +3148,94 @@ export struct ComposerCapsule {
         .alignItems(VerticalAlign.Center)
         .padding({ left: 6, right: 4, top: 4, bottom: 4 })
       } else {
-        Column({ space: 2 }) {
-          ForEach(this.slashSuggestions(), (entry: RankedSkillSuggestion, index: number) => {
-            Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                .fontSize(13)
-                .fontColor([entry.isRecent ? this.palette().accentBlue : this.palette().textSecondary])
-                .flexShrink(0)
-              Column({ space: 1 }) {
-                Row({ space: 6 }) {
-                  Text() {
-                    ForEach(entry.nameSegments, (seg: SkillHighlightSegment) => {
-                      Span(seg.text)
-                        .fontColor(seg.matched ? this.palette().accentBlue : this.palette().textPrimary)
-                        .fontWeight(seg.matched ? FontWeight.Bold : FontWeight.Medium)
-                    }, (seg: SkillHighlightSegment, segIdx: number) => `${segIdx}-${seg.matched ? 1 : 0}-${seg.text}`)
-                  }
-                  .fontSize(scaleFontSize(13, this.preferences.appFontScale))
-                  .lineHeight(scaleLineHeight(18, this.preferences.appFontScale))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ minWidth: 0 })
-                  .flexShrink(1)
-
-                  if (entry.isRecent) {
-                    Text('最近')
-                      .fontSize(scaleChromeFontSize(10, this.preferences.appFontScale))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette().accentBlue)
-                      .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                      .borderRadius(KimiRadiusScale.PILL)
-                      .backgroundColor(this.palette().accentBlueSoft)
-                      .flexShrink(0)
-                  }
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-
-                if (entry.skill.description.length > 0) {
-                  Text() {
-                    ForEach(entry.descriptionSegments, (seg: SkillHighlightSegment) => {
-                      Span(seg.text)
-                        .fontColor(seg.matched ? this.palette().accentBlue : this.palette().textTertiary)
-                        .fontWeight(seg.matched ? FontWeight.Medium : FontWeight.Regular)
-                    }, (seg: SkillHighlightSegment, segIdx: number) => `${segIdx}-${seg.matched ? 1 : 0}-${seg.text}`)
-                  }
-                  .fontSize(scaleFontSize(KimiTypography.MICRO, this.preferences.appFontScale))
-                  .lineHeight(scaleLineHeight(15, this.preferences.appFontScale))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width('100%')
-                }
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              if (this.sheetBusy === `skill:${entry.skill.name}`) {
-                LoadingProgress()
-                  .width(12)
-                  .height(12)
-                  .color(this.palette().textSecondary)
+        Scroll() {
+          Column({ space: 2 }) {
+            ForEach(this.slashSuggestions(), (entry: RankedSkillSuggestion, index: number) => {
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                  .fontSize(13)
+                  .fontColor([entry.isRecent ? this.palette().accentBlue : this.palette().textSecondary])
                   .flexShrink(0)
+                Column({ space: 1 }) {
+                  Row({ space: 6 }) {
+                    Text() {
+                      ForEach(entry.nameSegments, (seg: SkillHighlightSegment) => {
+                        Span(seg.text)
+                          .fontColor(seg.matched ? this.palette().accentBlue : this.palette().textPrimary)
+                          .fontWeight(seg.matched ? FontWeight.Bold : FontWeight.Medium)
+                      }, (seg: SkillHighlightSegment, segIdx: number) => `${segIdx}-${seg.matched ? 1 : 0}-${seg.text}`)
+                    }
+                    .fontSize(scaleFontSize(13, this.preferences.appFontScale))
+                    .lineHeight(scaleLineHeight(18, this.preferences.appFontScale))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ minWidth: 0 })
+                    .flexShrink(1)
+
+                    if (entry.isRecent) {
+                      Text('最近')
+                        .fontSize(scaleChromeFontSize(10, this.preferences.appFontScale))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette().accentBlue)
+                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .borderRadius(KimiRadiusScale.PILL)
+                        .backgroundColor(this.palette().accentBlueSoft)
+                        .flexShrink(0)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  if (entry.skill.description.length > 0) {
+                    Text() {
+                      ForEach(entry.descriptionSegments, (seg: SkillHighlightSegment) => {
+                        Span(seg.text)
+                          .fontColor(seg.matched ? this.palette().accentBlue : this.palette().textTertiary)
+                          .fontWeight(seg.matched ? FontWeight.Medium : FontWeight.Regular)
+                      }, (seg: SkillHighlightSegment, segIdx: number) => `${segIdx}-${seg.matched ? 1 : 0}-${seg.text}`)
+                    }
+                    .fontSize(scaleFontSize(KimiTypography.MICRO, this.preferences.appFontScale))
+                    .lineHeight(scaleLineHeight(15, this.preferences.appFontScale))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.sheetBusy === `skill:${entry.skill.name}`) {
+                  LoadingProgress()
+                    .width(12)
+                    .height(12)
+                    .color(this.palette().textSecondary)
+                    .flexShrink(0)
+                }
               }
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 36 })
-            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-            .borderRadius(KimiRadiusScale.SMALL)
-            .attributeModifier(new RowPressFeedback(
-              this.isDark,
-              index === this.slashSelectedIndex ? this.palette().selectionFill : '#00000000'
-            ))
-            .enabled(this.effectiveWriteEnabled() && this.sheetBusy.length === 0)
-            .opacity(this.effectiveWriteEnabled() ? 1 : 0.5)
-            .onClick(() => {
-              if (this.effectiveWriteEnabled()) {
-                void this.activateSkill(entry.skill.name);
-              }
-            })
-          }, (entry: RankedSkillSuggestion) =>
-            `slash-${entry.skill.name}:${entry.skill.path}:${entry.isRecent ? 1 : 0}:${this.activeSlashMatch().query}`)
+              .width('100%')
+              .constraintSize({ minHeight: 36 })
+              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+              .borderRadius(KimiRadiusScale.SMALL)
+              .attributeModifier(new RowPressFeedback(
+                this.isDark,
+                index === this.slashSelectedIndex ? this.palette().selectionFill : '#00000000'
+              ))
+              .enabled(this.effectiveWriteEnabled() && this.sheetBusy.length === 0)
+              .opacity(this.effectiveWriteEnabled() ? 1 : 0.5)
+              .onClick(() => {
+                if (this.effectiveWriteEnabled()) {
+                  void this.activateSkill(entry.skill.name);
+                }
+              })
+            }, (entry: RankedSkillSuggestion) =>
+              `slash-${entry.skill.name}:${entry.skill.path}:${entry.isRecent ? 1 : 0}:${this.activeSlashMatch().query}`)
+          }
+          .width('100%')
         }
         .width('100%')
+        .constraintSize({ maxHeight: this.compactHeight ? 168 : 228 })
+        .scrollBar(BarState.Auto)
+        .align(Alignment.TopStart)
       }
     }
     .width('100%')

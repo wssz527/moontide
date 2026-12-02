@@ -12,7 +12,8 @@ import {
   KimiSpacing,
   KimiTypography,
   MaterialGate,
-  MotionCurves
+  MotionCurves,
+  scaleChromeFontSize
 } from '@kimi/core_design';
 import {
   ConnectionHealthState,
@@ -21,6 +22,7 @@ import {
   TurnItemState,
   WorkspaceFocusStore
 } from '@kimi/core_network';
+import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
 import {
   ChatStagePanel,
   ChatStreamController,
@@ -42,6 +44,7 @@ import { dismissDrawerKeyboard, shellSessionTitle, syncWindowSystemBarTheme } fr
 @ComponentV2
 export struct SplitBenchShell {
   @Local private focus: WorkspaceFocusStore = getWorkspaceFocusStore();
+  @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
   @Local private bp: BreakpointState = getBreakpointState();
   @Local private chatController: ChatStreamController = getSharedChatStreamController();
 
@@ -117,6 +120,13 @@ export struct SplitBenchShell {
   onSettingsModalRequested(): void {
     if (this.focus.pendingSettingsRouteSeq > 0) {
       this.openSettingsModal(this.focus.settingsTargetSection);
+    }
+  }
+
+  @Monitor('focus.settingsModalOpen')
+  onSettingsModalOpenChanged(): void {
+    if (!this.focus.settingsModalOpen) {
+      this.restoreDrawerAfterSettingsClose = false;
     }
   }
 
@@ -278,7 +288,10 @@ export struct SplitBenchShell {
           void runSessionMenuAction(this.getUIContext(), this.focus, 'export');
         })
     }
-    .font({ size: 14, weight: FontWeight.Regular })
+    .font({
+      size: scaleChromeFontSize(KimiTypography.BODY, this.prefs.appFontScale),
+      weight: FontWeight.Regular
+    })
     .width(168)
   }
 
@@ -312,7 +325,7 @@ export struct SplitBenchShell {
               .flexShrink(0)
           }
           Text(shellSessionTitle(this.focus))
-            .fontSize(KimiTypography.TITLE_SM)
+            .fontSize(scaleChromeFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
             .fontWeight(600)
             .fontColor(this.palette().textPrimary)
             .maxLines(1)
@@ -351,7 +364,7 @@ export struct SplitBenchShell {
               ? this.palette().accentBlue
               : this.palette().textPrimary])
           Text(this.workspaceToggleLabel())
-            .fontSize(KimiTypography.CAPTION)
+            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
             .fontColor(this.focus.workspacePanelVisible
               ? this.palette().accentBlue
               : this.palette().textPrimary)
@@ -374,7 +387,7 @@ export struct SplitBenchShell {
             .fontSize(15)
             .fontColor([this.palette().textPrimary])
           Text('侧边提问')
-            .fontSize(KimiTypography.CAPTION)
+            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
             .fontColor(this.palette().textPrimary)
           if (this.focus.activeSideChatGenerating || this.focus.activeSideChatHasContent) {
             Row()
@@ -526,12 +539,12 @@ export struct SplitBenchShell {
           Column() {
             Row() {
               Text('设置')
-                .fontSize(KimiTypography.TITLE_MD)
+                .fontSize(scaleChromeFontSize(KimiTypography.TITLE_MD, this.prefs.appFontScale))
                 .fontWeight(600)
                 .fontColor(this.palette().textPrimary)
                 .layoutWeight(1)
               Button('完成')
-                .fontSize(KimiTypography.CAPTION)
+                .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette().primaryOnBrand)
                 .backgroundColor(this.palette().primaryBrand)

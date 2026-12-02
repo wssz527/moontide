@@ -42,6 +42,7 @@ export interface RcpRequestContext {
   allowEmpty204?: boolean;
   suppressHealthSignals?: boolean;
   binaryResponse?: 'file' | 'media' | 'export';
+  requireOriginalFile?: boolean;
   isCurrent?: () => boolean;
 }
 
@@ -59,8 +60,13 @@ export interface RcpFileRange {
 }
 
 export function isPreviewMediaMime(mime: string): boolean {
-  const normalized: string = mime.toLowerCase();
-  return normalized.startsWith('image/') || normalized === 'application/pdf';
+  const normalized: string = mime.split(';')[0].trim().toLowerCase();
+  return (normalized.startsWith('image/') && normalized !== 'image/svg+xml') || normalized === 'application/pdf';
+}
+
+function isRelayRewritableTextMime(mime: string): boolean {
+  const normalized: string = mime.split(';')[0].trim().toLowerCase();
+  return /^(?:text\/(?:html|css|(?:x-)?javascript|ecmascript)|application\/(?:xhtml\+xml|(?:x-)?javascript|ecmascript))$/.test(normalized);
 }
 
 function responseHeader(headers: rcp.ResponseHeaders, name: string): string {
@@ -499,9 +505,13 @@ export class RcpClient {
       const errText: string = response.toString() ?? '';
       throw this.mapHttpFailure(status, errText, url, false, ctx.suppressHealthSignals === true);
     }
-    const contentType: string | string[] | undefined = response.headers['content-type'] ?? response.headers['Content-Type'];
-    const mediaType: string = (Array.isArray(contentType) ? contentType[0] : contentType ?? '').toLowerCase();
-    if (ctx.binaryResponse !== 'file' && /^(application\/(?:[^;]+\+)?json)(?:;|$)/.test(mediaType.trim())) {
+    const mediaType: string = responseHeader(response.headers, 'content-type').trim().toLowerCase();
+    if (ctx.requireOriginalFile === true && ctx.mode === 'live_relay' && isRelayRewritableTextMime(mediaType)) {
+      throw new RemoteApiError({
+        message: '公网连接无法获取原始文件。', bizCode: RemoteErrorCode.ORIGINAL_FILE_UNAVAILABLE, recoverable: false
+      });
+    }
+    if (ctx.binaryResponse !== 'file' && /^(application\/(?:[^;]+\+)?json)(?:;|$)/.test(mediaType)) {
       const text: string = response.toString() ?? '';
       const payload: JsonMap | undefined = parseJsonMap(text);
       const code: number | undefined = getOptionalNumber(payload, 'code');
@@ -612,8 +622,23 @@ export class RcpClient {
     }
     if (status === 206) {
       const parsed: RegExpExecArray | null = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange);
-      if (parsed === null || Number(parsed[1]) !== offset || Number(parsed[2]) !== offset + received - 1 ||
-        received === 0 || clipped) {
+      const rangeEnd: number = Number(parsed?.[2]);
+      if (parsed === null || Number(parsed[1]) !== offset || !Number.isSafeInteger(rangeEnd) ||
+        rangeEnd < offset || rangeEnd > lastByte) {
+        throw this.invalidResponse(status);
+      }
+      if (ctx.mode === 'live_relay' && skipMediaBody && offset === 0 && isRelayRewritableTextMime(mime)) {
+        const expectedLength: number = rangeEnd + 1;
+        if (received >= expectedLength) {
+          const size: number = parsed[3] === '*' ? Math.max(expectedLength, received) : Number(parsed[3]);
+          if (!Number.isSafeInteger(size) || size < expectedLength) {
+            throw this.invalidResponse(status);
+          }
+          const truncated: boolean = clipped || (parsed[3] === '*' ? received === length : expectedLength < size);
+          return { bytes: data, size: size, truncated: truncated, mime: mime, etag: etag };
+        }
+      }
+      if (rangeEnd !== offset + received - 1 || received === 0 || clipped) {
         throw this.invalidResponse(status);
       }
       const end: number = offset + received;

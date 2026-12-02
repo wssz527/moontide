@@ -335,15 +335,9 @@ export struct ModelSelectionSubpage {
     this.noticeError = false;
     this.rebuildModelGroups();
     try {
-      let updated: GlobalConfigSnapshot = await source.source.updateConfig({
+      const updated: GlobalConfigSnapshot = await source.source.updateConfig({
         secondaryDefaultModel: modelId
       }, '');
-      if (!this.isCurrent(source)) {
-        return;
-      }
-      if (resolveSecondaryDefaultModelId(updated) !== modelId) {
-        updated = await source.source.getConfig('');
-      }
       if (!this.isCurrent(source)) {
         return;
       }
@@ -466,6 +460,7 @@ export struct ModelSelectionSubpage {
           description: '电脑休眠或网络中断时会出现；唤醒后可重试。',
           actionLabel: '重试',
           isDark: this.focus.isDarkTheme(),
+          fontScale: this.prefs.appFontScale,
           onAction: (): void => {
             void this.loadAll(false);
           }
@@ -489,6 +484,7 @@ export struct ModelSelectionSubpage {
           SearchableGroupedList({
             groups: this.modelGroups,
             isDark: this.focus.isDarkTheme(),
+            fontScale: this.prefs.appFontScale,
             searchPlaceholder: '搜索模型名称或供应商',
             emptyText: '没有匹配的模型',
             showFavorites: true,

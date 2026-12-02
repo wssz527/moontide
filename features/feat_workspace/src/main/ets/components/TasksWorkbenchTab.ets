@@ -175,9 +175,10 @@ struct TaskNodeRowItem {
             .borderRadius(KimiRadiusScale.PILL)
             .backgroundColor(resolveToneColor(this.node.statusTone, this.palette()))
 
-          Text(this.node.isSubagent ? '↳' : '›')
-            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-            .fontColor(this.palette().textTertiary)
+          SymbolGlyph(this.node.isSubagent ? $r('sys.symbol.arrow_triangle_divide') : $r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([this.palette().textTertiary])
+            .flexShrink(0)
 
           Text(this.node.description)
             .fontSize(scaleFontSize(13, this.prefs.appFontScale))
@@ -277,16 +278,22 @@ struct TaskNodeRowItem {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            Text('查看过程 ›')
-              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().accentLink)
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(KimiRadiusScale.PILL)
-              .backgroundColor(this.palette().surfaceSubtle)
-              .onClick(() => {
-                this.onOpenSubagent?.(this.node);
-              })
+            Row({ space: 2 }) {
+              Text('查看过程')
+                .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette().accentLink)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(11)
+                .fontColor([this.palette().accentLink])
+            }
+            .alignItems(VerticalAlign.Center)
+            .padding({ left: 8, right: 6, top: 3, bottom: 3 })
+            .borderRadius(KimiRadiusScale.PILL)
+            .backgroundColor(this.palette().surfaceSubtle)
+            .onClick(() => {
+              this.onOpenSubagent?.(this.node);
+            })
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -557,6 +564,7 @@ export struct TasksWorkbenchTab {
     if (this.disposed || this.focus.activeWorkspaceTab !== 'tasks' || this.accessNotice.length > 0) {
       return;
     }
+    this.todoSeq += 1;
     this.mergeTodos(this.signals.todoItems);
     this.todosWaiting = false;
     this.todosLoaded = true;
@@ -632,7 +640,7 @@ export struct TasksWorkbenchTab {
     );
   }
 
-  private async reloadAll(): Promise<void> {
+  private reloadAll(): void {
     const block: string = this.accessBlockReason();
     this.accessNotice = block;
     if (block.length > 0) {
@@ -645,10 +653,8 @@ export struct TasksWorkbenchTab {
     }
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(this.focus.activeSessionId,
       this.focus.activeHostId);
-    await this.loadTodos(snapshot);
-    if (this.isActiveSource(snapshot)) {
-      await this.reloadTasks(snapshot);
-    }
+    void this.reloadTasks(snapshot);
+    void this.loadTodos(snapshot);
   }
 
   private async loadTodos(snapshot: RemoteSourceSnapshot =
@@ -656,13 +662,9 @@ export struct TasksWorkbenchTab {
     if (!this.isActiveSource(snapshot)) {
       return;
     }
-    const seq: number = this.todoSeq + 1;
-    this.todoSeq = seq;
+    const seq: number = ++this.todoSeq;
     const demo: boolean = snapshot.mode === 'mock_demo';
-    await this.ensureRuntimeStream(snapshot);
-    if (!this.isLatestTodo(seq, snapshot)) {
-      return;
-    }
+    this.ensureRuntimeStream(snapshot);
     try {
       const runtime: AgentRuntimeState = await snapshot.source.getAgentRuntimeSnapshot(snapshot.sessionId, 'main',
         snapshot.hostId);
@@ -680,7 +682,6 @@ export struct TasksWorkbenchTab {
       this.mergeTodos(items);
       this.todosFailed = false;
       this.todoError = '';
-      this.sleeping = false;
       if (demo || runtime.todos.length > 0 || this.taskLoadState !== 'syncing') {
         this.todosWaiting = false;
         this.todosLoaded = true;
@@ -696,14 +697,8 @@ export struct TasksWorkbenchTab {
       const info: WorkspaceErrorInfo = describeWorkspaceError(err, '任务清单读取失败', '请稍后重试。');
       this.todosWaiting = false;
       this.todosLoaded = false;
-      if (info.kind === 'sleeping') {
-        this.sleeping = true;
-        this.todosFailed = false;
-        this.todoError = '';
-      } else {
-        this.todosFailed = true;
-        this.todoError = info.description.length > 0 ? info.description : '请稍后重试。';
-      }
+      this.todosFailed = true;
+      this.todoError = info.description.length > 0 ? info.description : '请稍后重试。';
     }
   }
 
@@ -732,14 +727,13 @@ export struct TasksWorkbenchTab {
     return seq === this.todoSeq && this.isActiveSource(snapshot);
   }
 
-  private async ensureRuntimeStream(snapshot: RemoteSourceSnapshot): Promise<void> {
+  private ensureRuntimeStream(snapshot: RemoteSourceSnapshot): void {
     if (snapshot.mode === 'mock_demo' || this.runtimeSubscription !== undefined) {
       return;
     }
     if (this.pendingRuntimeSubscription === undefined) {
       this.pendingRuntimeSubscription = this.retainRuntimeStream(snapshot, this.streamRevision);
     }
-    await this.pendingRuntimeSubscription;
   }
 
   private async retainRuntimeStream(snapshot: RemoteSourceSnapshot, revision: number): Promise<void> {
@@ -851,22 +845,15 @@ export struct TasksWorkbenchTab {
 
       if (this.selectedTaskId.length === 0) {
         const running: TaskNode | undefined = this.firstRunningNode();
-        if (running !== undefined) {
-          await this.selectTask(running.taskId);
-        } else if (list.length > 0) {
-          await this.selectTask(list[0].taskId);
-        }
-      } else if (this.taskById(this.selectedTaskId) === undefined) {
-        await this.selectTask(list.length > 0 ? list[0].taskId : '');
+        void this.selectTask(running?.taskId ?? list[0].taskId);
       } else {
         const task: TaskState | undefined = this.taskById(this.selectedTaskId);
-        if (task !== undefined) {
+        if (task === undefined) {
+          void this.selectTask(list[0].taskId);
+        } else {
           this.applyOutput(task);
-          await this.ensureTaskWatch(snapshot);
+          void this.ensureTaskWatch(snapshot);
         }
-      }
-      if (!this.isLatestLoad(seq, snapshot)) {
-        return;
       }
       this.syncFocusTaskSummary();
     } catch (err) {
@@ -1566,7 +1553,8 @@ export struct TasksWorkbenchTab {
         tone: 'empty',
         title: '当前会话还没有任务清单或后台任务',
         description: 'AI 开始执行多步任务后会在此显示 TodoList 进度；运行 Shell 命令或子代理时，这里会同步实时日志。',
-        isDark: this.isDark
+        isDark: this.isDark,
+        fontScale: this.prefs.appFontScale
       })
     }
     .align(Alignment.TopStart)
@@ -1647,6 +1635,7 @@ export struct TasksWorkbenchTab {
             diagnosticCode: 'HTTP_504 / HOST_SLEEPING',
             actionLabel: '重新连接',
             isDark: this.isDark,
+            fontScale: this.prefs.appFontScale,
             onAction: () => {
               void this.reloadAll();
             }
@@ -1665,6 +1654,7 @@ export struct TasksWorkbenchTab {
             diagnosticCode: this.errorDiag,
             actionLabel: '重试',
             isDark: this.isDark,
+            fontScale: this.prefs.appFontScale,
             onAction: () => {
               void this.reloadAll();
             }

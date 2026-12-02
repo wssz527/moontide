@@ -129,14 +129,17 @@ export struct SubagentDockStrip {
 
         Blank()
 
-        Row() {
-          Text('查看全部 ›')
+        Row({ space: 2 }) {
+          Text('查看全部')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().accentLink)
             .maxLines(1)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([this.palette().accentLink])
         }
-        .constraintSize({ minHeight: 32 })
+        .constraintSize({ minHeight: 36 })
         .alignItems(VerticalAlign.Center)
         .padding({ left: 8, right: 4 })
         .borderRadius(KimiRadius.XS)
@@ -222,11 +225,17 @@ export struct SubagentDockStrip {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ minWidth: 0 })
           .flexShrink(1)
-        Text('查看 ›')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().accentLink)
-          .flexShrink(0)
+        Row({ space: 2 }) {
+          Text('查看')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().accentLink)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([this.palette().accentLink])
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
       }
       .constraintSize({ minHeight: 32 })
       .padding({ left: 4, right: 6 })

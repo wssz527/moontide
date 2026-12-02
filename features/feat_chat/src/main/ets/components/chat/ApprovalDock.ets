@@ -325,7 +325,8 @@ export struct ApprovalDock {
     Text(this.feedbackOpen ? '收起意见' : '补充意见')
       .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
       .fontColor(this.palette().textTertiary)
-      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+      .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+      .constraintSize({ minHeight: 36 })
       .onClick(() => {
         this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
           this.feedbackOpen = !this.feedbackOpen;
@@ -338,7 +339,8 @@ export struct ApprovalDock {
     Text('本次会话允许')
       .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
       .fontColor(this.palette().textSecondary)
-      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .constraintSize({ minHeight: 36 })
       .borderRadius(KimiRadius.PILL)
       .backgroundColor(this.palette().surfaceSubtle)
       .enabled(this.canSubmitDecision())
@@ -354,6 +356,7 @@ export struct ApprovalDock {
       .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
       .fontColor(this.highRiskArmed ? this.palette().dangerRed : this.palette().textPrimary)
       .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+      .constraintSize({ minHeight: 36 })
       .borderRadius(KimiRadius.PILL)
       .backgroundColor(this.highRiskArmed ? this.palette().dangerRedSoft : this.palette().surfaceSubtle)
       .enabled(this.canSubmitDecision())
@@ -378,6 +381,7 @@ export struct ApprovalDock {
       .fontWeight(FontWeight.Medium)
       .fontColor(this.palette().primaryOnBrand)
       .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .constraintSize({ minHeight: 36 })
       .borderRadius(KimiRadius.PILL)
       .backgroundColor(this.isHighRisk() ? this.palette().dangerRed : this.palette().primaryBrand)
       .enabled(this.canApprove())
@@ -476,6 +480,9 @@ export struct ApprovalDock {
     if (this.feedbackOpen) {
       TextArea({ text: this.feedback, placeholder: '补充审阅意见（可选）' })
         .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+        .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
+        .fontColor(this.palette().textPrimary)
+        .placeholderColor(this.palette().textTertiary)
         .constraintSize({ minHeight: 52 })
         .width('100%')
         .backgroundColor(this.palette().surfaceSubtle)

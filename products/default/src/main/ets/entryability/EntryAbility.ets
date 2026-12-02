@@ -39,7 +39,7 @@ const RELAY_REGIONS: RelayRegion[] = ['mainland-cn', 'global'];
 type FoldMetricsSource = 'foldDisplayModeChange' | 'foldStatusChange';
 type WindowMetricsSource = FoldMetricsSource | 'windowSizeChange' | 'windowRect';
 
-function hasHostedPrivacyConsent(): boolean {
+function hasHostedPrivacyConsent(requireCurrentVersion: boolean = true): boolean {
   if (!canIUse(PRIVACY_MANAGER_CAPABILITY)) {
     return false;
   }
@@ -51,7 +51,11 @@ function hasHostedPrivacyConsent(): boolean {
     const results: privacyManager.AppPrivacyResult[] = privacyManager.getAppPrivacyResult();
     return results.some((record: privacyManager.AppPrivacyResult): boolean =>
       record.type === privacyManager.AppPrivacyType.PRIVACY_AGREEMENT &&
-      record.result === privacyManager.AppPrivacyResultType.FULL_MODE_AGREED);
+      record.result === privacyManager.AppPrivacyResultType.FULL_MODE_AGREED &&
+      (!requireCurrentVersion || (record.id.length > 0 && Number.isSafeInteger(record.versionCode) &&
+        info.privacyInfo.some((link: privacyManager.AppPrivacyLink): boolean =>
+          link.type === privacyManager.AppPrivacyLinkType.PRIVACY_STATEMENT_LINK &&
+          link.id === record.id && link.versionCode === record.versionCode))));
   } catch (_error) {
     return false;
   }
@@ -128,6 +132,7 @@ export default class EntryAbility extends UIAbility {
   private notificationRouteSeq: number = 0;
   private notificationDeviceSelectionSeq: number = 0;
   private remoteSessionRestored: boolean = false;
+  private remoteSessionRestoring: boolean = false;
   private postConsentServicesStarted: boolean = false;
   private privacyAgreementPending: boolean = false;
   private privacyExitRequested: boolean = false;
@@ -199,32 +204,36 @@ export default class EntryAbility extends UIAbility {
     const route: NotificationSessionRoute | undefined = readNotificationRoute(want);
     if (route !== undefined) {
       this.notificationRouteSeq += 1;
-      getWorkspaceFocusStore().clearPendingJump();
+      const focus: WorkspaceFocusStore = getWorkspaceFocusStore();
+      focus.clearPendingJump();
+      focus.notificationSessionLoading = this.remoteSessionRestoring;
       this.pendingNotificationRoute = route;
-      if (this.canUseRemoteServices() && this.remoteSessionRestored) {
+      if (this.canUseRemoteServices() && this.remoteSessionRestored && !this.remoteSessionRestoring) {
         void this.openNotificationSession();
       }
     }
   }
 
-  private async openNotificationSession(): Promise<void> {
+  private async openNotificationSession(coldLocal: boolean = false): Promise<void> {
     const route: NotificationSessionRoute | undefined = this.pendingNotificationRoute;
     if (!this.canUseRemoteServices() || !this.remoteSessionRestored || route === undefined) {
       return;
     }
-    this.pendingNotificationRoute = undefined;
     const seq: number = this.notificationRouteSeq;
     const focus: WorkspaceFocusStore = getWorkspaceFocusStore();
     const isLatest = (): boolean => seq === this.notificationRouteSeq && this.canUseRemoteServices();
-    const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(route.sessionId, route.hostId);
     try {
+      const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(route.sessionId, route.hostId);
       if (!route.matchesConnection(snapshot, focus.activeLocalOrigin)) {
         throw new Error('Notification is from another connection');
       }
-      if (route.deviceId !== snapshot.deviceId || this.notificationDeviceSelectionSeq > 0) {
-        if (snapshot.mode !== 'live_relay') {
-          throw new Error('Notification is from another computer');
-        }
+      const switchDevice: boolean = route.deviceId !== snapshot.deviceId || this.notificationDeviceSelectionSeq > 0;
+      if (switchDevice && snapshot.mode !== 'live_relay' && !coldLocal) {
+        throw new Error('Notification is from another computer');
+      }
+      this.pendingNotificationRoute = undefined;
+      if (switchDevice) {
+        focus.notificationSessionLoading = true;
         this.notificationDeviceSelectionSeq = seq;
         try {
           await snapshot.source.selectTarget(route.deviceId, '');
@@ -239,8 +248,13 @@ export default class EntryAbility extends UIAbility {
       }
     } catch (_error) {
       if (isLatest()) {
+        this.pendingNotificationRoute = route;
         void this.mainWindow?.getUIContext().getPromptAction()
           .showToast({ message: '无法打开通知中的会话，请确认账号和电脑后重试。' });
+      }
+    } finally {
+      if (isLatest()) {
+        focus.notificationSessionLoading = false;
       }
     }
   }
@@ -308,11 +322,12 @@ export default class EntryAbility extends UIAbility {
     };
     this.releasePrivacyBridge?.();
     this.releasePrivacyBridge = privacyConsentBridge.bind(actions);
-    if (!prefs.privacyCredentialCleanupPending && !prefs.privacyLocallyRevoked && !prefs.hasAgreedPrivacyPolicy() &&
+    if (!prefs.privacyCredentialCleanupPending && !prefs.privacyLocallyRevoked && prefs.privacyAgreedVersion.length === 0 &&
       hasHostedPrivacyConsent()) {
       prefs.agreePrivacyPolicy();
     }
-    focus.privacyConsentAccepted = !prefs.privacyCredentialCleanupPending && prefs.hasAgreedPrivacyPolicy();
+    focus.privacyConsentAccepted = !prefs.privacyCredentialCleanupPending && !prefs.privacyLocallyRevoked &&
+      prefs.hasAgreedPrivacyPolicy();
     focus.privacyConsentCheckReady = true;
   }
 
@@ -350,8 +365,10 @@ export default class EntryAbility extends UIAbility {
     DataSourceProvider.bindCredentialProvider(new EntryAuthCredentialProvider(vault, () => this.canUseRemoteServices()));
     this.notificationCoordinator = new RemoteNotificationCoordinator(this.context, getWorkspaceFocusStore(), prefs);
     this.notificationCoordinator.start();
-    void this.restoreRemoteSession(prefs).finally((): void => {
-      if (this.canUseRemoteServices()) {
+    void this.restoreRemoteSession(prefs).catch((error: BusinessError): void => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'Remote session restore failed (%{public}d)', error.code ?? -1);
+    }).finally((): void => {
+      if (this.canUseRemoteServices() && !this.remoteSessionRestored) {
         this.remoteSessionRestored = true;
         void this.openNotificationSession();
       }
@@ -375,6 +392,7 @@ export default class EntryAbility extends UIAbility {
     const focus: WorkspaceFocusStore = getWorkspaceFocusStore();
     focus.privacyConsentCheckReady = false;
     focus.privacyConsentAccepted = false;
+    focus.notificationSessionLoading = false;
     this.remoteSessionRestored = false;
     this.notificationRouteSeq += 1;
     this.pendingNotificationRoute = undefined;
@@ -403,7 +421,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   private revokeHostedPrivacyConsent(): void {
-    if (!hasHostedPrivacyConsent()) {
+    if (!hasHostedPrivacyConsent(false)) {
       return;
     }
     try {
@@ -520,29 +538,57 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     const focus: WorkspaceFocusStore = getWorkspaceFocusStore();
+    const route: NotificationSessionRoute | undefined = this.pendingNotificationRoute;
+    const localOrigin: string = prefs.dataSourceMode === 'live_local' ?
+      vault.getLocalBaseUrl().trim().replace(/\/+$/, '') : '';
+    const localDeviceId: string = (prefs.lastLiveDeviceId ?? '').trim() || 'local-direct-host';
+    const relayReady: boolean = prefs.dataSourceMode === 'live_relay' && vault.hasRelayCookie(prefs.relayRegion);
+    const localReady: boolean = prefs.dataSourceMode === 'live_local' && localOrigin.length > 0;
+    const preferRelayNotice: boolean = route !== undefined && relayReady && route.mode === 'live_relay' &&
+      route.region === prefs.relayRegion && route.accountId.length > 0 &&
+      route.accountId === vault.getRelayAccountId(prefs.relayRegion);
+    const preferLocalNotice: boolean = route !== undefined && localReady && route.mode === 'live_local' &&
+      route.region === prefs.relayRegion && route.localOrigin === localOrigin && route.deviceId === localDeviceId;
+    if (preferRelayNotice || preferLocalNotice) {
+      const live = DataSourceProvider.getLiveDataSource();
+      live.configureMode(prefs.dataSourceMode, prefs.relayRegion, preferLocalNotice ? localOrigin : '');
+      DataSourceProvider.setActiveDataSource(live);
+      this.remoteSessionRestored = true;
+      await this.openNotificationSession(preferLocalNotice);
+      return;
+    }
+
+    const originalWant: number = this.notificationRouteSeq;
+    this.remoteSessionRestoring = true;
     try {
-      if (prefs.dataSourceMode === 'live_relay') {
-        if (vault.hasRelayCookie(prefs.relayRegion)) {
-          const accountId: string = vault.getRelayAccountId(prefs.relayRegion);
-          const target: RelayTargetSelection | undefined = DataSourceProvider.getRememberedRelayTarget(prefs.relayRegion,
-            accountId);
-          const deviceId: string = DataSourceProvider.resolveRelayDeviceId(
-            target?.deviceId ?? vault.getRememberedRelayDeviceId(prefs.relayRegion), prefs.lastLiveDeviceId);
-          await DataSourceProvider.switchToLiveRelay(prefs.relayRegion, deviceId);
-        } else {
-          DataSourceProvider.switchToLoggedOutRelay(prefs.relayRegion, '当前未登录，请登录后连接真实电脑。');
-        }
-      } else if (prefs.dataSourceMode === 'live_local') {
-        if (vault.getLocalBaseUrl().length > 0) {
-          await DataSourceProvider.switchToLiveLocal(vault.getLocalBaseUrl(), vault.getLocalBearerToken(), prefs.lastLiveDeviceId);
-        } else {
-          DataSourceProvider.switchToLoggedOutRelay(prefs.relayRegion, '本机直连凭证已清除，请重新配对或登录。');
-        }
+      let restoration: Promise<void> = Promise.resolve();
+      if (relayReady) {
+        const accountId: string = vault.getRelayAccountId(prefs.relayRegion);
+        const target: RelayTargetSelection | undefined = DataSourceProvider.getRememberedRelayTarget(prefs.relayRegion,
+          accountId);
+        const deviceId: string = DataSourceProvider.resolveRelayDeviceId(
+          target?.deviceId ?? vault.getRememberedRelayDeviceId(prefs.relayRegion), prefs.lastLiveDeviceId);
+        restoration = DataSourceProvider.switchToLiveRelay(prefs.relayRegion, deviceId);
+      } else if (localReady) {
+        restoration = DataSourceProvider.switchToLiveLocal(localOrigin, vault.getLocalBearerToken(), prefs.lastLiveDeviceId);
+      } else if (prefs.dataSourceMode === 'mock_demo') {
+        restoration = DataSourceProvider.switchToDemoMode();
       } else {
-        await DataSourceProvider.switchToDemoMode();
+        const reason: string = prefs.dataSourceMode === 'live_local' ? '本机直连凭证已清除，请重新配对或登录。' :
+          '当前未登录，请登录后连接真实电脑。';
+        DataSourceProvider.switchToLoggedOutRelay(prefs.relayRegion, reason);
       }
+      this.remoteSessionRestored = true;
+      if (route !== undefined) {
+        focus.notificationSessionLoading = true;
+      }
+      await restoration;
     } catch (_err) {
       if (!this.canUseRemoteServices()) {
+        return;
+      }
+      focus.notificationSessionLoading = false;
+      if (originalWant !== this.notificationRouteSeq) {
         return;
       }
       if (focus.connectionHealth === ConnectionHealthState.AUTH_EXPIRED) {
@@ -554,6 +600,17 @@ export default class EntryAbility extends UIAbility {
         focus.connectionHealth = ConnectionHealthState.HOST_SLEEPING;
         focus.connectionHealthReason = '上次连接暂不可用，可在设备大厅重新探活或切换演示模式。';
       }
+      return;
+    } finally {
+      this.remoteSessionRestoring = false;
+    }
+    if (!this.canUseRemoteServices()) {
+      return;
+    }
+    const latestRoute: NotificationSessionRoute | undefined = originalWant === this.notificationRouteSeq ? route :
+      this.pendingNotificationRoute;
+    if (latestRoute !== undefined) {
+      await this.openNotificationSession(latestRoute.mode === 'live_local');
     }
   }
 

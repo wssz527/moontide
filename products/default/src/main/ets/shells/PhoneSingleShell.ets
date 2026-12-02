@@ -22,7 +22,8 @@ import {
   KimiTypography,
   MaterialGate,
   MaterialTier,
-  MotionCurves
+  MotionCurves,
+  scaleChromeFontSize
 } from '@kimi/core_design';
 import {
   AgentTurnsPage,
@@ -212,6 +213,7 @@ export struct SideChatMarkdownHost {
 @ComponentV2
 export struct PhoneSingleShell {
   @Local private focus: WorkspaceFocusStore = getWorkspaceFocusStore();
+  @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
   @Local private bp: BreakpointState = getBreakpointState();
   @Local private chatController: ChatStreamController = getSharedChatStreamController();
 
@@ -362,6 +364,7 @@ export struct PhoneSingleShell {
   }
 
   private openSettingsPage(section: SettingsSectionAnchor = ''): void {
+    this.focus.drawerOpen = false;
     this.focus.workspaceSheetOpen = false;
     this.focus.debugPanelExpanded = false;
     const directSubpage: SettingsSubpageId | undefined = section.length > 0 ? anchorToSubpage(section) : undefined;
@@ -389,8 +392,14 @@ export struct PhoneSingleShell {
   }
 
   private resolveChangesLabel(): string {
-    const branch: string = this.focus.activeGitBranch.length > 0 ? this.focus.activeGitBranch : 'main';
-    const shortBranch: string = branch.length > 10 ? `${branch.substring(0, 9)}…` : branch;
+    const rawBranch: string = this.focus.activeGitBranch.length > 0 ? this.focus.activeGitBranch : 'main';
+    const slashIdx: number = rawBranch.lastIndexOf('/');
+    const tail: string = slashIdx >= 0 && slashIdx < rawBranch.length - 1
+      ? rawBranch.substring(slashIdx + 1)
+      : rawBranch;
+    const shortBranch: string = tail.length > 10
+      ? `${tail.substring(0, 4)}…${tail.substring(tail.length - 5)}`
+      : tail;
     if (this.focus.activeGitChangedCount > 0) {
       return `${shortBranch} · ${this.focus.activeGitChangedCount}`;
     }
@@ -491,7 +500,10 @@ export struct PhoneSingleShell {
           void runSessionMenuAction(this.getUIContext(), this.focus, 'export');
         })
     }
-    .font({ size: 14, weight: FontWeight.Regular })
+    .font({
+      size: scaleChromeFontSize(KimiTypography.BODY, this.prefs.appFontScale),
+      weight: FontWeight.Regular
+    })
     .width(196)
   }
 
@@ -523,7 +535,7 @@ export struct PhoneSingleShell {
               .flexShrink(0)
           }
           Text(shellSessionTitle(this.focus))
-            .fontSize(KimiTypography.TITLE_SM)
+            .fontSize(scaleChromeFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
             .fontWeight(600)
             .fontColor(this.palette().textPrimary)
             .maxLines(1)
@@ -562,7 +574,7 @@ export struct PhoneSingleShell {
               ? this.palette().progressFill
               : this.palette().statusNeutral)
           Text(this.resolveChangesLabel())
-            .fontSize(KimiTypography.MICRO)
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().textPrimary)
             .maxLines(1)
@@ -620,6 +632,9 @@ export struct PhoneSingleShell {
       floating ? MaterialTier.NONE : MaterialGate.parseTier(this.focus.materialTier)
     );
     const titleBg: ResourceColor = floating ? this.palette().canvasBg : Color.Transparent;
+    const scrollBg: ResourceColor = floating
+      ? this.palette().canvasBg
+      : (this.focus.isDarkTheme() ? '#CC121212' : '#CCFFFFFF');
     return {
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: false,
@@ -639,7 +654,7 @@ export struct PhoneSingleShell {
         },
         scrollEffectStyle: {
           backgroundStyle: {
-            backgroundColor: titleBg
+            backgroundColor: scrollBg
           },
           contentStyle: contentStyle
         }

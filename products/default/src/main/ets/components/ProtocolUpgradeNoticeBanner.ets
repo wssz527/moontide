@@ -4,7 +4,9 @@ import {
   KimiColorPalette,
   KimiRadiusScale,
   KimiSpacing,
-  KimiTypography
+  KimiTypography,
+  scaleFontSize,
+  scaleLineHeight
 } from '@kimi/core_design';
 import {
   DataSourceProvider,
@@ -84,25 +86,25 @@ export struct ProtocolUpgradeNoticeBanner {
           .flexShrink(0)
 
         Text(`远端电脑已升级至协议 v${this.detectedVersion()}，部分新交互将以只读方式呈现，建议升级手机端。`)
-          .fontSize(KimiTypography.MICRO)
+          .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontColor(this.palette().textPrimary)
-          .lineHeight(16)
+          .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
           .layoutWeight(1)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-        Text('×')
-          .fontSize(14)
-          .fontColor(this.palette().textSecondary)
-          .textAlign(TextAlign.Center)
-          .width(24)
-          .height(24)
-          .borderRadius(KimiRadiusScale.PILL)
-          .backgroundColor(this.palette().surfaceCard)
-          .accessibilityText('关闭协议升级提示')
-          .onClick(() => {
-            this.dismiss();
-          })
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(12)
+            .fontColor([this.palette().textSecondary])
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(this.palette().surfaceCard)
+        .accessibilityText('关闭协议升级提示')
+        .onClick(() => {
+          this.dismiss();
+        })
       }
       .width('100%')
       .padding({ left: KimiSpacing.SM, right: KimiSpacing.XS, top: 7, bottom: 7 })

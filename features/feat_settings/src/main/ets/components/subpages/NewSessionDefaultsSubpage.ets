@@ -603,6 +603,7 @@ export struct NewSessionDefaultsSubpage {
               description: '模型或配置请求没有得到响应。请在电脑唤醒后重试，或稍后再进入本页。',
               actionLabel: '重试',
               isDark: this.focus.isDarkTheme(),
+              fontScale: this.prefs.appFontScale,
               onAction: (): void => {
                 void this.loadAll(false);
               }

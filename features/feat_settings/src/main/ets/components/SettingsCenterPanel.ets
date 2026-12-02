@@ -128,6 +128,26 @@ export struct SettingsCenterPanel {
     }
   );
 
+  private extensionsScrollTimer: number = -1;
+  private appearanceScrollTimer: number = -1;
+  private deferredSubpageTimer: number = -1;
+  private accountCardHeightVp: number = 0;
+
+  private clearNavigationTimers(): void {
+    if (this.extensionsScrollTimer >= 0) {
+      clearTimeout(this.extensionsScrollTimer);
+      this.extensionsScrollTimer = -1;
+    }
+    if (this.appearanceScrollTimer >= 0) {
+      clearTimeout(this.appearanceScrollTimer);
+      this.appearanceScrollTimer = -1;
+    }
+    if (this.deferredSubpageTimer >= 0) {
+      clearTimeout(this.deferredSubpageTimer);
+      this.deferredSubpageTimer = -1;
+    }
+  }
+
   private palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
   }
@@ -143,6 +163,7 @@ export struct SettingsCenterPanel {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.clearNavigationTimers();
     if (activeSettingsModalPopHandler === this.modalPopHandler) {
       activeSettingsModalPopHandler = undefined;
     }
@@ -177,15 +198,26 @@ export struct SettingsCenterPanel {
       }
       if (target === 'extensions') {
         this.mcpExpandSignal += 1;
-        setTimeout(() => {
+        if (this.extensionsScrollTimer >= 0) {
+          clearTimeout(this.extensionsScrollTimer);
+        }
+        this.extensionsScrollTimer = setTimeout(() => {
+          this.extensionsScrollTimer = -1;
           if (!this.disposed) {
             this.homeScroller.scrollEdge(Edge.Bottom);
           }
         }, 60);
       } else if (target === 'appearance') {
-        setTimeout(() => {
+        if (this.appearanceScrollTimer >= 0) {
+          clearTimeout(this.appearanceScrollTimer);
+        }
+        this.appearanceScrollTimer = setTimeout(() => {
+          this.appearanceScrollTimer = -1;
           if (!this.disposed) {
-            this.homeScroller.scrollTo({ xOffset: 0, yOffset: 88, animation: { duration: 220 } });
+            const offset: number = this.accountCardHeightVp > 0
+              ? this.accountCardHeightVp + KimiSpacing.MD
+              : 88;
+            this.homeScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: { duration: 220 } });
           }
         }, 60);
       }
@@ -198,7 +230,11 @@ export struct SettingsCenterPanel {
       return;
     }
     if (deferredForRoute) {
-      setTimeout(() => {
+      if (this.deferredSubpageTimer >= 0) {
+        clearTimeout(this.deferredSubpageTimer);
+      }
+      this.deferredSubpageTimer = setTimeout(() => {
+        this.deferredSubpageTimer = -1;
         if (!this.disposed) {
           this.openSubpage(subpage);
         }
@@ -554,7 +590,7 @@ export struct SettingsCenterPanel {
       .alignItems(HorizontalAlign.Start)
 
       SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
+        .fontSize(16)
         .fontColor([this.palette().textTertiary])
         .flexShrink(0)
     }
@@ -568,6 +604,11 @@ export struct SettingsCenterPanel {
       this.palette().surfacePressed
     ))
     .alignItems(VerticalAlign.Center)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      if (typeof newArea.height === 'number' && newArea.height > 0) {
+        this.accountCardHeightVp = newArea.height;
+      }
+    })
     .onClick(() => {
       this.openSubpage('account');
     })

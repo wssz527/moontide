@@ -30,6 +30,7 @@ export type WorkspaceFileFormat =
   | 'markdown'
   | 'json'
   | 'html'
+  | 'svg'
   | 'csv'
   | 'pdf'
   | 'image'
@@ -48,6 +49,10 @@ export type WorkspaceErrorKind =
   | 'git_unavailable'
   | 'auth_expired'
   | 'rate_limited'
+  | 'too_large'
+  | 'is_directory'
+  | 'out_of_workspace'
+  | 'invalid_response'
   | 'not_found'
   | 'network'
   | 'other';
@@ -101,16 +106,6 @@ export class MarkdownBlock {
 export class InlineSegment {
   text: string = '';
   code: boolean = false;
-}
-
-export class HtmlSummary {
-  title: string = '';
-  headings: string[] = [];
-  buttons: string[] = [];
-  paragraphs: string[] = [];
-  linkCount: number = 0;
-  imageCount: number = 0;
-  tagCount: number = 0;
 }
 
 export class PdfPageSummary {
@@ -249,7 +244,6 @@ export class PreviewDocument {
   codeLines: CodeLine[] = [];
   markdownBlocks: MarkdownBlock[] = [];
   csv: CsvTable = new CsvTable();
-  htmlSummary: HtmlSummary = new HtmlSummary();
   pdfPages: PdfPageSummary[] = [];
   imageDimensions: string = '';
 }
@@ -524,6 +518,11 @@ export function resolveWorkspaceFileFormat(path: string, mime: string, isBinary:
   info.extension = ext;
   const lowerMime: string = mime.toLowerCase();
 
+  if (ext === 'svg' || lowerMime === 'image/svg+xml' || lowerMime.startsWith('image/svg+xml;')) {
+    info.format = 'svg';
+    info.label = 'SVG 矢量图';
+    return info;
+  }
   if (IMAGE_EXTENSIONS.indexOf(ext) >= 0 || lowerMime.startsWith('image/')) {
     info.format = 'image';
     info.label = '图片预览';
@@ -544,7 +543,7 @@ export function resolveWorkspaceFileFormat(path: string, mime: string, isBinary:
     info.label = 'JSON';
     return info;
   }
-  if (ext === 'html' || ext === 'htm' || lowerMime === 'text/html') {
+  if (ext === 'html' || ext === 'htm' || lowerMime === 'text/html' || lowerMime.startsWith('text/html;')) {
     info.format = 'html';
     info.label = 'HTML';
     return info;
@@ -693,6 +692,38 @@ export function describeWorkspaceError(
     info.title = '请求过于频繁';
     info.description = '服务端已限流，稍等片刻后重试即可。';
     info.diagnosticCode = 'HTTP_429 / RATE_LIMITED';
+    return info;
+  }
+  if (apiError.bizCode === RemoteErrorCode.FILE_TOO_LARGE) {
+    info.kind = 'too_large';
+    info.title = '文件过大，暂不支持预览';
+    info.description = '该文件超过 10 MB 预览上限，可点击上方按钮引用到对话或下载查看。';
+    info.diagnosticCode = '41302 / FILE_TOO_LARGE';
+    info.retryable = false;
+    return info;
+  }
+  if (apiError.bizCode === RemoteErrorCode.PATH_IS_DIRECTORY) {
+    info.kind = 'is_directory';
+    info.title = '当前选择的是目录';
+    info.description = '请在目录树中展开后选择具体文件预览。';
+    info.diagnosticCode = '40906 / PATH_IS_DIRECTORY';
+    info.retryable = false;
+    return info;
+  }
+  if (apiError.bizCode === RemoteErrorCode.PATH_ESCAPES_WORKSPACE) {
+    info.kind = 'out_of_workspace';
+    info.title = '超出当前工作区范围';
+    info.description = '受工作区路径边界限制，无法直接读取该文件。';
+    info.diagnosticCode = '41304 / PATH_ESCAPES_WORKSPACE';
+    info.retryable = false;
+    return info;
+  }
+  if (apiError.bizCode === RemoteErrorCode.INVALID_RESPONSE) {
+    info.kind = 'invalid_response';
+    info.title = '远端响应异常';
+    info.description = '文件内容校验未通过，可重试或改用下载查看。';
+    info.diagnosticCode = 'INVALID_RESPONSE';
+    info.retryable = true;
     return info;
   }
   if (apiError.bizCode === RemoteErrorCode.SESSION_NOT_FOUND ||
@@ -1470,97 +1501,6 @@ export function parseCsv(raw: string): CsvTable {
   return table;
 }
 
-function stripTags(text: string): string {
-  let out: string = '';
-  let inTag: boolean = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch: string = text.charAt(i);
-    if (ch === '<') {
-      inTag = true;
-      continue;
-    }
-    if (ch === '>') {
-      inTag = false;
-      continue;
-    }
-    if (!inTag) {
-      out += ch;
-    }
-  }
-  return out.split('\n').join(' ').trim();
-}
-
-function extractTagText(raw: string, tag: string): string[] {
-  const results: string[] = [];
-  const lower: string = raw.toLowerCase();
-  const openToken: string = `<${tag}`;
-  const closeToken: string = `</${tag}`;
-  let from: number = 0;
-  while (from < lower.length) {
-    const start: number = lower.indexOf(openToken, from);
-    if (start < 0) {
-      break;
-    }
-    const gt: number = lower.indexOf('>', start);
-    if (gt < 0) {
-      break;
-    }
-    const end: number = lower.indexOf(closeToken, gt);
-    if (end < 0) {
-      break;
-    }
-    const text: string = stripTags(raw.substring(gt + 1, end));
-    if (text.length > 0) {
-      results.push(text);
-    }
-    from = end + closeToken.length;
-  }
-  return results;
-}
-
-function countTagOccurrences(raw: string, tag: string): number {
-  const lower: string = raw.toLowerCase();
-  const token: string = `<${tag}`;
-  let count: number = 0;
-  let from: number = 0;
-  while (from < lower.length) {
-    const found: number = lower.indexOf(token, from);
-    if (found < 0) {
-      break;
-    }
-    count += 1;
-    from = found + token.length;
-  }
-  return count;
-}
-
-export function summarizeHtml(raw: string): HtmlSummary {
-  const summary: HtmlSummary = new HtmlSummary();
-  const titles: string[] = extractTagText(raw, 'title');
-  summary.title = titles.length > 0 ? titles[0] : '';
-  summary.headings = extractTagText(raw, 'h1');
-  const level2: string[] = extractTagText(raw, 'h2');
-  const level3: string[] = extractTagText(raw, 'h3');
-  for (let i = 0; i < level2.length; i++) {
-    summary.headings.push(level2[i]);
-  }
-  for (let i = 0; i < level3.length; i++) {
-    summary.headings.push(level3[i]);
-  }
-  summary.buttons = extractTagText(raw, 'button');
-  summary.paragraphs = extractTagText(raw, 'p');
-  summary.linkCount = countTagOccurrences(raw, 'a ');
-  summary.imageCount = countTagOccurrences(raw, 'img');
-  let tags: number = 0;
-  for (let i = 0; i < raw.length; i++) {
-    if (raw.charAt(i) === '<') {
-      tags += 1;
-    }
-  }
-  summary.tagCount = tags;
-  return summary;
-}
-
 function trimTrailingSpace(raw: string): string {
   let end: number = raw.length;
   while (end > 0) {
@@ -1724,8 +1664,9 @@ export function buildPreviewDocument(
   } else if (doc.format === 'json') {
     doc.codeLines = buildJsonLines(content, 600);
   } else if (doc.format === 'html') {
-    doc.htmlSummary = summarizeHtml(content);
     doc.codeLines = buildCodeLines(content, 'html', 600);
+  } else if (doc.format === 'svg') {
+    doc.codeLines = buildCodeLines(content, 'xml', 600);
   } else if (doc.format === 'markdown') {
     doc.markdownBlocks = parseMarkdownBlocks(content);
   } else if (doc.format === 'csv') {

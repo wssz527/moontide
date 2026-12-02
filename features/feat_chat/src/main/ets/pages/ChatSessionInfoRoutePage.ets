@@ -42,6 +42,8 @@ import {
 } from '@kimi/core_network';
 import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
 
+import { SessionRatingCard } from '../components/SessionRatingCard';
+
 type FetchLoadState = 'loading' | 'ready' | 'failed';
 type ContextInspectorState = 'idle' | 'loading' | 'ready' | 'unsupported' | 'failed';
 const CONTEXT_PAGE_LIMIT: number = 20;
@@ -71,6 +73,8 @@ export struct ChatSessionInfoRoutePage {
   @Local private lastTurnId: string = '';
   @Local private lastTurnNumber: number = -1;
   @Local private turnsCount: number = 0;
+  @Local private ratingTurnId: string = '';
+  @Local private continueTurnId: string = '';
   @Local private fetchState: FetchLoadState = 'loading';
   @Local private actionMessage: string = '';
   @Local private actionFailed: boolean = false;
@@ -154,6 +158,8 @@ export struct ChatSessionInfoRoutePage {
     this.takeoverHint = '';
     this.undoArmed = false;
     this.fetchState = 'loading';
+    this.ratingTurnId = '';
+    this.continueTurnId = '';
     this.skills = [];
     this.activeSkills = [];
     this.skillMessage = '';
@@ -471,7 +477,17 @@ export struct ChatSessionInfoRoutePage {
       }
       this.lastTurnId = lastId;
       this.lastTurnNumber = lastNumber;
+      const latest = turns.filter((turn: ConversationTurnState): boolean => turn.kind === 'agent')
+        .sort((a: ConversationTurnState, b: ConversationTurnState): number => b.ordinal - a.ordinal)[0];
+      const idle: boolean = batch.runtime.status !== 'running' && batch.summary.activity === 'idle' &&
+        !batch.summary.archived && batch.summary.pendingInteraction === 'none';
+      this.ratingTurnId = idle && latest?.status === 'ended' && latest.outcome === 'completed' ? latest.turnId : '';
+      this.continueTurnId = '';
       this.fetchState = 'ready';
+      if (idle && latest?.status === 'ended' && latest.outcome === 'failed' && latest.endReason !== 'blocked' &&
+        await ds.supportsContinueSession(host) && request === this.snapshotRequest) {
+        this.continueTurnId = latest.turnId;
+      }
     } catch (_err) {
       if (request === this.snapshotRequest) {
         this.fetchState = 'failed';
@@ -850,19 +866,41 @@ export struct ChatSessionInfoRoutePage {
     .backgroundColor(this.palette().surfaceSubtle)
   }
 
-  @Builder
-  private renderRatingCard(): void {
-    Column({ space: KimiSpacing.XS }) {
-      this.renderSectionTitle('会话评分', '')
-      Text('当前连接暂不支持提交会话评分。')
-        .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-        .fontColor(this.palette().textSecondary)
+  private async continueFailedTurn(): Promise<void> {
+    if (this.isBusy() || !this.continueTurnId) {
+      return;
     }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(KimiSpacing.MD)
-    .borderRadius(KimiRadius.MD)
-    .backgroundColor(this.palette().surfaceSubtle)
+    const source = DataSourceProvider.captureRemoteSource();
+    const expectedId: string = this.continueTurnId;
+    this.busyKey = 'continue';
+    this.actionMessage = '正在确认当前回合…';
+    this.actionFailed = false;
+    try {
+      await this.loadSnapshot();
+      if (!DataSourceProvider.isRemoteSourceCurrent(source)) {
+        return;
+      }
+      if (this.fetchState !== 'ready' || this.continueTurnId !== expectedId) {
+        this.reportFailure('会话状态已变化，请查看最新回合');
+        return;
+      }
+      const accepted = await source.source.continueSession(source.sessionId, source.hostId);
+      if (DataSourceProvider.isRemoteSourceCurrent(source)) {
+        if (accepted) {
+          this.continueTurnId = '';
+          this.reportSuccess('电脑已接受续跑请求');
+          this.focus.bumpSessionMutation();
+        } else {
+          this.reportFailure('电脑未接受续跑请求');
+        }
+      }
+    } catch (_err) {
+      if (DataSourceProvider.isRemoteSourceCurrent(source)) {
+        this.reportFailure('未能确认续跑结果，请查看最新回合');
+      }
+    } finally {
+      if (DataSourceProvider.isRemoteSourceCurrent(source)) { this.busyKey = ''; }
+    }
   }
 
   @Builder
@@ -951,11 +989,25 @@ export struct ChatSessionInfoRoutePage {
 
         ForEach(this.runtime.todos, (todo: TodoItemState, index: number) => {
           Row({ space: KimiSpacing.XS }) {
-            Text(todo.status === 'done' ? '✓' : (todo.status === 'in_progress' ? '◐' : '○'))
-              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-              .fontColor(todo.status === 'done'
-                ? this.palette().successGreen
-                : (todo.status === 'in_progress' ? this.palette().accentBlue : this.palette().statusNeutral))
+            if (todo.status === 'done') {
+              SymbolGlyph($r('sys.symbol.checkmark_circle'))
+                .fontSize(12)
+                .fontColor([this.palette().successGreen])
+                .flexShrink(0)
+            } else if (todo.status === 'in_progress') {
+              SymbolGlyph($r('sys.symbol.clock'))
+                .fontSize(12)
+                .fontColor([this.palette().accentBlue])
+                .flexShrink(0)
+            } else {
+              Row()
+                .width(10)
+                .height(10)
+                .borderRadius(5)
+                .border({ width: 1.5, color: this.palette().statusNeutral })
+                .margin({ left: 1, right: 1 })
+                .flexShrink(0)
+            }
             Text(todo.title)
               .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
@@ -1042,6 +1094,13 @@ export struct ChatSessionInfoRoutePage {
       }
       .width('100%')
 
+      if (this.continueTurnId.length > 0 || this.busyKey === 'continue') {
+        Row() {
+          this.renderActionButton('继续失败的回合', '从电脑端的中断处继续', true, true,
+            this.busyKey === 'continue', () => { void this.continueFailedTurn(); })
+        }
+        .width('100%')
+      }
       if (this.actionMessage.length > 0) {
         Row({ space: 6 }) {
           if (this.isBusy()) {
@@ -1554,7 +1613,11 @@ export struct ChatSessionInfoRoutePage {
         }
         this.renderActionsCard()
         this.renderSkillsCard()
-        this.renderRatingCard()
+        if (this.ratingTurnId.length > 0) {
+          ForEach([this.ratingTurnId], (turnId: string) => {
+            SessionRatingCard({ turnId: turnId, isDark: this.focus.isDarkTheme(), fontScale: this.prefs.appFontScale })
+          }, (turnId: string) => `${this.focus.remoteFocusRevision}:${this.focus.activeSessionId}:${turnId}`)
+        }
         this.renderTodoCard()
         this.renderTakeoverCard()
       }

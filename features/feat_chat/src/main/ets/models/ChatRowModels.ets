@@ -4,7 +4,6 @@ import {
   extractSubagentRefsFromToolOutput,
   InjectedChatPrompt,
   injectedTaskSeverity,
-  injectedTaskTitle,
   MessageAttachment,
   PlanReviewDisplay,
   SmartUiPayload,
@@ -46,6 +45,7 @@ import {
   extractToolMediaImages,
   resolveGallerySelection
 } from './ChatContextImages';
+import { chatNotificationTitle } from './ChatQuoteModels';
 import {
   ChatToolPresentation,
   ToolAgentCallDetail,
@@ -405,16 +405,37 @@ export class ChatRowModel {
     return segments.length > 0 ? segments[segments.length - 1] : this.filePath;
   }
 
-  // Live frames and REST/WS snapshots describe the same item at different moments. When
-  // `keepStream` is set the row never lets a thinner snapshot roll a streamed value backwards, so a
-  // rebuild can safely re-apply the snapshot onto the very same instance.
-  applyItem(item: TurnItemState, keepStream: boolean = false): void {
+  finalText?: string;
+  finalInputText?: string;
+  finalOutput?: string;
+
+  applyItem(item: TurnItemState, keepStream: boolean = false, finalFrame: boolean = false): void {
+    if (finalFrame) {
+      if (item.textPresent || item.text.length > 0) {
+        this.finalText = item.text;
+      }
+      if (item.inputTextPresent || item.inputText.length > 0) {
+        this.finalInputText = item.inputText;
+      }
+      if (item.outputPresent || item.output.length > 0) {
+        this.finalOutput = item.output;
+      }
+    }
     const previousText: string = this.text;
     const previousOutput: string = this.toolOutput;
+    const wasEnded: boolean = this.status === 'ended';
+    const keepShorterText: boolean = wasEnded && !finalFrame &&
+      (item.status !== 'ended' || item.text.length > 0);
+    const keepShorterInput: boolean = wasEnded && !finalFrame &&
+      (item.status !== 'ended' || item.inputText.length > 0);
+    const keepShorterOutput: boolean = wasEnded && !finalFrame &&
+      (item.status !== 'ended' || item.output.length > 0);
     this.itemId = item.itemId;
     const injected: InjectedChatPrompt | undefined = readUnmappedPrompt(item);
     this.kind = injected?.kind === 'task' ? 'notification' : mapItemKind(item);
-    this.text = injected?.text ?? (keepStream && item.text.length < previousText.length ? previousText : item.text);
+    this.text = injected?.text ?? this.finalText ??
+      (keepStream && (keepShorterText || !item.textPresent) && item.text.length < previousText.length
+        ? previousText : item.text);
     // A stale snapshot must never resurrect a row the stream already closed: an ended item stays
     // ended, while a running row still accepts the terminal state from any frame.
     if (!(keepStream && this.status === 'ended' && item.status === 'running')) {
@@ -438,15 +459,13 @@ export class ChatRowModel {
     this.placement = item.placement ?? (keepStream ? this.placement : 'opener');
     this.toolName = item.toolName.length > 0 ? item.toolName : (keepStream ? this.toolName : '');
     this.toolStage = item.stage ?? this.toolStage;
-    // Arguments and output grow monotonically while a tool runs, so a shorter snapshot is a stale
-    // read rather than a correction; the same rule as `text` keeps the rendered payload intact.
-    this.toolInput = keepStream && item.inputText.length < this.toolInput.length
-      ? this.toolInput
-      : item.inputText;
-    this.toolOutput = keepStream && item.output.length < previousOutput.length
-      ? previousOutput
-      : item.output;
-    if (item.output.length > 0) {
+    this.toolInput = this.finalInputText ??
+      (keepStream && (keepShorterInput || !item.inputTextPresent) && item.inputText.length < this.toolInput.length
+        ? this.toolInput : item.inputText);
+    this.toolOutput = this.finalOutput ??
+      (keepStream && (keepShorterOutput || !item.outputPresent) && item.output.length < previousOutput.length
+        ? previousOutput : item.output);
+    if (this.finalOutput !== undefined || item.output.length > previousOutput.length) {
       this.liveOutput = '';
     }
     this.toolError = item.error;
@@ -463,10 +482,11 @@ export class ChatRowModel {
     }
     if (injected?.kind === 'task') {
       const type: string = injected.notificationType ?? '';
-      this.noticeTitle = injectedTaskTitle(type);
+      this.noticeTitle = chatNotificationTitle(type);
       this.severity = injectedTaskSeverity(type);
     } else if (item.type === 'notification') {
-      this.noticeTitle = item.notificationTitle;
+      this.noticeTitle = item.notificationType.length > 0
+        ? chatNotificationTitle(item.notificationType, item.notificationTitle) : item.notificationTitle;
       this.text = item.notificationBody.length > 0 ? item.notificationBody : item.text;
       this.severity = item.notificationSeverity ?? 'info';
     } else if (item.type === 'system') {

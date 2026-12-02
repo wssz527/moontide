@@ -498,12 +498,18 @@ test('D6: deprecated subpages deleted, MCP fold card defaults collapsed and togg
   assert.equal(anchorToSubpage('models'), 'defaults');
   assert.equal(anchorToSubpage('devices'), 'devices');
 
-  const stdioCfg = { transport: 'stdio', command: 'npx', args: ['-y', 'mcp-fs'], enabled: true };
-  assert.equal(mcpEnabled(stdioCfg), true);
-  const toggledStdio = cloneMcpConfigWithEnabled(stdioCfg, false);
-  assert.equal(mcpEnabled(toggledStdio), false);
-  assert.equal(toggledStdio.command, 'npx');
-  assert.deepEqual(toggledStdio.args, ['-y', 'mcp-fs']);
+  for (const config of [
+    { transport: 'stdio', command: 'npx', args: ['-y', 'mcp-fs'], enabled: true, runtimeId: 'runner',
+      enabledTools: [], disabledTools: ['write'], envKeys: ['EXAMPLE'] },
+    { transport: 'http', url: 'https://mcp.example.test', enabled: true, enabledTools: ['read'],
+      disabledTools: [], headerKeys: ['X-Example'] }
+  ]) {
+    assert.equal(mcpEnabled(config), true);
+    const changed = cloneMcpConfigWithEnabled(config, false);
+    assert.equal(mcpEnabled(changed), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(changed)), { ...config, enabled: false });
+  }
+  assert.match(mcpSource, /ds\.setMcpServerEnabled\(row\.name, enabled, ''\)/);
 });
 
 test('D7: AccountQuotaSubpage reuses QuotaUsageCard and trims redundant region/host/remote cards', () => {
@@ -628,6 +634,49 @@ test('D13: standard Navigation modal stack, solid NavDestination, zero SheetType
       `${entry.pageSourceFile} must export ${entry.buildFunction}`
     );
   }
+});
+
+test('P2: formatQuotaResetHint formats local day/month/year timestamps and falls back safely', async () => {
+  const quotaCardUrl = new URL('../../../commons/core_design/src/main/ets/components/QuotaUsageCard.ets', import.meta.url);
+  const designIndexUrl = new URL('../../../commons/core_design/Index.ets', import.meta.url);
+  const quotaSource = readFileSync(quotaCardUrl, 'utf8');
+  const designIndexSource = readFileSync(designIndexUrl, 'utf8');
+  const accountSource = readSettingsSource('src/main/ets/components/subpages/AccountQuotaSubpage.ets');
+
+  assert.match(designIndexSource, /\bformatQuotaResetHint\b/);
+  assert.match(accountSource, /\bformatQuotaResetHint\b/);
+  assert.match(quotaSource, /Text\(formatQuotaResetHint\(this\.resetHint\)\)/);
+
+  const componentMarker = quotaSource.indexOf('@ComponentV2');
+  assert.ok(componentMarker > 0, 'QuotaUsageCard.ets should declare helper functions before @ComponentV2');
+  const helpersOnly = quotaSource
+    .slice(0, componentMarker)
+    .replace(/^import[\s\S]*?;\s*$/gm, '');
+  const transpiled = typescript.transpileModule(helpersOnly, {
+    fileName: 'QuotaUsageHelpers.ts',
+    compilerOptions: {
+      module: typescript.ModuleKind.ESNext,
+      target: typescript.ScriptTarget.ES2022
+    }
+  }).outputText;
+  const { formatQuotaResetHint } = await import(`data:text/javascript,${encodeURIComponent(transpiled)}`);
+
+  const now = new Date(2026, 11, 2, 13, 5, 0).getTime();
+  const todayIso = new Date(2026, 11, 2, 18, 9, 0).toISOString();
+  const tomorrowIso = new Date(2026, 11, 3, 7, 30, 0).toISOString();
+  const sameYearIso = new Date(2026, 11, 9, 21, 4, 0).toISOString();
+  const nextYearIso = new Date(2027, 0, 5, 8, 15, 0).toISOString();
+  const yearEveNow = new Date(2026, 11, 31, 23, 30, 0).getTime();
+  const newYearTomorrowIso = new Date(2027, 0, 1, 1, 5, 0).toISOString();
+
+  assert.equal(formatQuotaResetHint(todayIso, now), '今天 18:09 重置');
+  assert.equal(formatQuotaResetHint(tomorrowIso, now), '明天 07:30 重置');
+  assert.equal(formatQuotaResetHint(sameYearIso, now), '12月9日 21:04 重置');
+  assert.equal(formatQuotaResetHint(nextYearIso, now), '2027年1月5日 08:15 重置');
+  assert.equal(formatQuotaResetHint(newYearTomorrowIso, yearEveNow), '明天 01:05 重置');
+  assert.equal(formatQuotaResetHint('   ', now), '');
+  assert.equal(formatQuotaResetHint('invalid-date', now), '重置 invalid-date');
+  assert.equal(formatQuotaResetHint('今天 18:09 重置', now), '今天 18:09 重置');
 });
 
 hooks.deregister();

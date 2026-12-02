@@ -42,7 +42,7 @@ import {
   FileTreeRow,
   flattenFsListEntries,
   FS_ROOT_PATH,
-  mergeFsEntries,
+  nameOfPath,
   PreviewDocument,
   resolveGitBadge,
   resolveWorkspaceBlockReason,
@@ -54,7 +54,6 @@ import { FilePreviewRenderer } from './FilePreviewRenderer';
 import { readWorkspacePreview, WorkspaceDownload } from './WorkspaceFileActions';
 import { WsActionButton, WsNoticeCard, WsSegmentedSwitch, WsSkeleton } from './WorkspaceUiKit';
 
-const SEARCH_MODE_LABELS: string[] = ['目录', '搜索'];
 const SEARCH_SCOPE_LABELS: string[] = ['文件名', '代码内容'];
 const TREE_COLLAPSED_HEIGHT: number = 56;
 const TREE_COMPACT_HEIGHT: number = 190;
@@ -68,17 +67,6 @@ type FileSearchScope = 'filename' | 'content';
 function parentOfPath(path: string): string {
   const slash: number = path.lastIndexOf('/');
   return slash < 0 ? '' : path.substring(0, slash);
-}
-
-function directChildrenOf(entries: FsEntry[], dirPath: string): FsEntry[] {
-  const result: FsEntry[] = [];
-  for (let i = 0; i < entries.length; i++) {
-    const entry: FsEntry = entries[i];
-    if (parentOfPath(entry.path) === dirPath) {
-      result.push(entry);
-    }
-  }
-  return result;
 }
 
 function countDirectChildren(entries: FsEntry[], dirPath: string): number {
@@ -172,10 +160,17 @@ struct FileTreeRowItem {
       }
     }) {
       Row({ space: KimiSpacing.XS }) {
-        Text(this.row.isDirectory ? (this.row.isExpanded ? '▾' : '▸') : '')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontColor(this.palette().textTertiary)
-          .width(10)
+        if (this.row.isDirectory) {
+          SymbolGlyph(this.row.isExpanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+            .fontSize(10)
+            .fontColor([this.palette().textTertiary])
+            .width(10)
+            .flexShrink(0)
+        } else {
+          Row()
+            .width(10)
+            .flexShrink(0)
+        }
 
         if (this.row.isDirectory) {
           SymbolGlyph($r('sys.symbol.folder_fill'))
@@ -417,7 +412,9 @@ export struct FilesWorkbenchTab {
   @Local private treeErrorTitle: string = '';
   @Local private treeError: string = '';
   @Local private treeErrorDiag: string = '';
+  @Local private previewErrorTitle: string = '';
   @Local private previewError: string = '';
+  @Local private previewErrorRetryable: boolean = true;
   @Local private treeLoading: boolean = false;
   @Local private entries: FsEntry[] = [];
   @Local private loadState: FileTreeLoadState = new FileTreeLoadState();
@@ -431,6 +428,8 @@ export struct FilesWorkbenchTab {
   @Local private breadcrumbParts: string[] = [];
 
   private treeSeq: number = 0;
+  private treeRefreshPending: boolean = false;
+  private branchStatus?: GitStatusResponse;
   private dirSeq: number = 0;
   private previewSeq: number = 0;
   private searchSeq: number = 0;
@@ -438,7 +437,7 @@ export struct FilesWorkbenchTab {
 
   aboutToAppear(): void {
     this.disposed = false;
-    this.treeCollapsed = this.compactMode && !this.splitMode;
+    this.treeCollapsed = !this.splitMode && this.hasActiveFilePreview();
     if (this.focus.activeWorkspaceTab !== 'files') {
       return;
     }
@@ -481,7 +480,7 @@ export struct FilesWorkbenchTab {
     if (this.focus.activeWorkspaceTab !== 'files') {
       return;
     }
-    if (!this.rootLoaded && !this.treeLoading) {
+    if (this.treeRefreshPending || (!this.rootLoaded && !this.treeLoading)) {
       void this.reloadAll();
       return;
     }
@@ -492,10 +491,11 @@ export struct FilesWorkbenchTab {
 
   @Monitor('refreshSeq')
   onRefreshRequested(): void {
-    if (this.focus.activeWorkspaceTab !== 'files') {
-      return;
+    if (this.focus.activeWorkspaceTab === 'files') {
+      this.reloadAll();
+    } else {
+      this.treeRefreshPending = true;
     }
-    void this.reloadAll();
   }
 
   @Monitor('focus.openedFilePath')
@@ -510,7 +510,13 @@ export struct FilesWorkbenchTab {
     this.previewSource = undefined;
     this.previewSeq += 1;
     this.previewLoading = false;
+    this.previewErrorTitle = '';
     this.previewError = '';
+    this.previewErrorRetryable = true;
+    this.rebuildBreadcrumb();
+    if (!this.splitMode) {
+      this.treeCollapsed = target.length > 0;
+    }
     if (this.focus.activeWorkspaceTab === 'files' && target.length > 0) {
       void this.loadPreview(target);
     }
@@ -518,6 +524,14 @@ export struct FilesWorkbenchTab {
 
   private palette(): KimiColorPalette {
     return getKimiPalette(this.isDark);
+  }
+
+  private selectedFilePath(): string {
+    return this.preview.path.length > 0 ? this.preview.path : this.focus.openedFilePath;
+  }
+
+  private hasActiveFilePreview(): boolean {
+    return this.selectedFilePath().length > 0 || this.previewLoading;
   }
 
   private accessBlockReason(): string {
@@ -552,7 +566,9 @@ export struct FilesWorkbenchTab {
     this.query = '';
     this.gitOverrides = new Map<string, GitFileStatus>();
     this.preview = new PreviewDocument();
+    this.previewErrorTitle = '';
     this.previewError = '';
+    this.previewErrorRetryable = true;
     this.previewSource = undefined;
     this.download.reset();
     this.treeError = '';
@@ -561,15 +577,20 @@ export struct FilesWorkbenchTab {
     this.treeLoading = false;
     this.previewLoading = false;
     this.rootLoaded = false;
+    this.treeRefreshPending = false;
+    this.branchStatus = undefined;
     this.rootCount = 0;
     this.truncated = false;
+    this.sleeping = false;
     if (clearOpenedFile && (this.focus.openedFilePath.length > 0 || this.focus.geometryTransitionId.length > 0)) {
       this.focus.openedFilePath = '';
       this.focus.geometryTransitionId = '';
     }
   }
 
-  private async reloadAll(): Promise<void> {
+  private reloadAll(): void {
+    this.treeRefreshPending = false;
+    this.branchStatus = undefined;
     this.sleeping = false;
     const block: string = this.accessBlockReason();
     this.accessNotice = block;
@@ -585,17 +606,15 @@ export struct FilesWorkbenchTab {
     }
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(this.focus.activeSessionId,
       this.focus.activeHostId);
-    const seq: number = this.treeSeq + 1;
-    await this.loadRoot(snapshot);
-    if (!this.isLatestTree(seq, snapshot)) {
-      return;
-    }
+    const seq: number = ++this.treeSeq;
+    void this.loadRoot(seq, snapshot);
+    void this.refreshGitBranch(seq, snapshot);
     const target: string = this.focus.openedFilePath;
-    if (target.length > 0) {
-      await this.loadPreview(target, snapshot);
+    if (target.length > 0 && !this.previewLoading) {
+      void this.loadPreview(target, snapshot);
     }
-    if (this.isLatestTree(seq, snapshot) && this.mode === 'search' && this.submittedQuery.length > 0) {
-      await this.runSearch(snapshot);
+    if (this.mode === 'search' && this.submittedQuery.length > 0) {
+      void this.runSearch(snapshot);
     }
   }
 
@@ -623,31 +642,25 @@ export struct FilesWorkbenchTab {
     };
   }
 
-  private async loadRoot(snapshot: RemoteSourceSnapshot): Promise<void> {
-    const seq: number = this.treeSeq + 1;
-    this.treeSeq = seq;
-    this.dirSeq += 1;
+  private async loadRoot(seq: number, snapshot: RemoteSourceSnapshot): Promise<void> {
     this.treeLoading = true;
     this.treeError = '';
     try {
-      // 根目录必须传 `'.'`：空串会被服务端按非法入参拒绝（40001 INVALID_ARGUMENT）。
       const listResp: FsListResponse = await snapshot.source.listSessionFiles(snapshot.sessionId,
         this.listRequest(FS_ROOT_PATH), snapshot.hostId);
       if (!this.isLatestTree(seq, snapshot)) {
         return;
       }
+      this.dirSeq += 1;
+      this.loadState.loadingDirs = [];
       const rootEntries: FsEntry[] = flattenFsListEntries(listResp, '');
-      this.entries = rootEntries;
       this.rootCount = rootEntries.length;
       this.truncated = listResp.truncated;
-      this.loadState.reset();
-      this.loadState.markLoaded('', rootEntries.length);
-      this.gitOverrides = this.buildGitOverrides(rootEntries);
+      this.applyDirectoryListing('', rootEntries, listResp.truncated);
       this.rootLoaded = true;
-      this.sleeping = false;
-      this.rebuildRows();
-      this.rebuildBreadcrumb();
-      await this.refreshGitBranch(seq, snapshot, rootEntries);
+      const paths: string[] = this.directoryRefreshPaths();
+      const dirSeq: number = this.dirSeq;
+      await this.refreshDescendants('', paths, dirSeq, snapshot);
     } catch (err) {
       if (!this.isLatestTree(seq, snapshot)) {
         return;
@@ -657,7 +670,9 @@ export struct FilesWorkbenchTab {
         '文件目录加载失败',
         '请确认电脑在线后重新刷新；示例演示电脑不受影响。'
       );
-      this.applyLoadError(info);
+      this.treeErrorTitle = info.title;
+      this.treeError = info.description;
+      this.treeErrorDiag = info.diagnosticCode;
     } finally {
       if (this.isLatestTree(seq, snapshot)) {
         this.treeLoading = false;
@@ -665,23 +680,128 @@ export struct FilesWorkbenchTab {
     }
   }
 
-  private applyLoadError(info: WorkspaceErrorInfo): void {
-    if (info.kind === 'sleeping') {
-      this.sleeping = true;
-      this.treeError = '';
+  private directoryRefreshPaths(): string[] {
+    const paths: Set<string> = new Set<string>();
+    const targets: string[] = this.expandedPaths.concat([this.scopePath]);
+    for (let i: number = 0; i < targets.length; i++) {
+      let path: string = targets[i];
+      while (path.length > 0 && !paths.has(path)) {
+        paths.add(path);
+        path = parentOfPath(path);
+      }
+    }
+    return Array.from(paths);
+  }
+
+  private async refreshDescendants(parent: string, paths: string[], seq: number,
+    snapshot: RemoteSourceSnapshot): Promise<void> {
+    const children: string[] = paths.filter((path: string): boolean => parentOfPath(path) === parent);
+    await Promise.all(children.map(async (path: string): Promise<void> => {
+      if (!this.isLatestDir(seq, snapshot) || !this.entries.some((entry: FsEntry): boolean =>
+        (entry.path === path && (entry.kind === 'directory' || entry.isDirectory === true)) ||
+        entry.path.startsWith(`${path}/`))) {
+        return;
+      }
+      await this.refreshDirectory(path, seq, snapshot);
+      await this.refreshDescendants(path, paths, seq, snapshot);
+    }));
+  }
+
+  private async refreshDirectory(path: string, seq: number, snapshot: RemoteSourceSnapshot): Promise<void> {
+    if (!this.isLatestDir(seq, snapshot) || this.loadState.isLoading(path)) {
       return;
     }
-    this.sleeping = false;
-    this.treeErrorTitle = info.title;
-    this.treeError = info.description;
-    this.treeErrorDiag = info.diagnosticCode;
+    this.loadState.markLoading(path, true);
+    this.rebuildRows();
+    try {
+      const resp: FsListResponse = await snapshot.source.listSessionFiles(snapshot.sessionId,
+        this.listRequest(path), snapshot.hostId);
+      if (!this.isLatestDir(seq, snapshot) || !this.loadState.isLoading(path)) {
+        return;
+      }
+      // 祖先的列表可能随后返回。若它确认删除此目录，会一并清理已应用的子树。
+      this.applyDirectoryListing(path, flattenFsListEntries(resp, path), resp.truncated);
+      this.truncated = this.truncated || resp.truncated;
+    } catch (_err) {
+      if (this.isLatestDir(seq, snapshot) && this.loadState.isLoading(path)) {
+        this.loadState.markFailed(path);
+        this.rebuildRows();
+      }
+    }
+  }
+
+  private applyDirectoryListing(dir: string, incoming: FsEntry[], truncated: boolean): void {
+    const removed: Set<string> = new Set<string>();
+    const byPath: Map<string, FsEntry> = new Map<string, FsEntry>();
+    for (let i: number = 0; i < incoming.length; i++) {
+      byPath.set(incoming[i].path, incoming[i]);
+    }
+    const oldBranches: Map<string, boolean> = this.directoryBranches(dir, this.entries);
+    const newBranches: Map<string, boolean> = this.directoryBranches(dir, incoming);
+    oldBranches.forEach((isDirectory: boolean, path: string): void => {
+      const fresh: FsEntry | undefined = byPath.get(path);
+      if ((!truncated && !newBranches.has(path)) || (isDirectory && fresh !== undefined &&
+        fresh.kind !== 'directory' && fresh.isDirectory !== true)) {
+        removed.add(path);
+      }
+    });
+    const survives = (path: string): boolean => {
+      let candidate: string = path;
+      while (candidate.length > 0) {
+        if (removed.has(candidate)) {
+          return false;
+        }
+        candidate = parentOfPath(candidate);
+      }
+      return true;
+    };
+    this.entries = this.entries.filter((entry: FsEntry): boolean => survives(entry.path) && !byPath.has(entry.path))
+      .concat(Array.from(byPath.values()));
+    this.expandedPaths = this.expandedPaths.filter(survives);
+    while (!survives(this.scopePath)) {
+      this.scopePath = parentOfPath(this.scopePath);
+    }
+    this.loadState.loadedDirs = this.loadState.loadedDirs.filter(survives);
+    this.loadState.loadingDirs = this.loadState.loadingDirs.filter(survives);
+    this.loadState.failedDirs = this.loadState.failedDirs.filter(survives);
+    this.loadState.emptyDirs = this.loadState.emptyDirs.filter(survives);
+    this.loadState.markLoaded(dir, countDirectChildren(this.entries, dir));
+    const selected: FsEntry | undefined = byPath.get(this.focus.openedFilePath);
+    if ((!survives(this.focus.openedFilePath) && selected === undefined) ||
+      selected?.kind === 'directory' || selected?.isDirectory === true) {
+      this.focus.openedFilePath = '';
+      this.focus.geometryTransitionId = '';
+      this.onOpenedFileChanged();
+    }
+    this.gitOverrides = this.buildGitOverrides(this.entries);
+    const selectedStatus: GitFileStatus | undefined = byPath.get(this.preview.path)?.gitStatus;
+    if (selectedStatus !== undefined) {
+      this.preview.gitStatus = selectedStatus;
+    }
+    this.syncGitChangedCount();
+    this.rebuildRows();
+    this.rebuildBreadcrumb();
+  }
+
+  private directoryBranches(dir: string, entries: FsEntry[]): Map<string, boolean> {
+    const branches: Map<string, boolean> = new Map<string, boolean>();
+    const prefix: string = dir.length > 0 ? `${dir}/` : '';
+    for (let i: number = 0; i < entries.length; i++) {
+      const entry: FsEntry = entries[i];
+      if (entry.path.startsWith(prefix) && entry.path.length > prefix.length) {
+        const slash: number = entry.path.indexOf('/', prefix.length);
+        const path: string = slash < 0 ? entry.path : entry.path.substring(0, slash);
+        branches.set(path, slash >= 0 || entry.kind === 'directory' || entry.isDirectory === true ||
+          branches.get(path) === true);
+      }
+    }
+    return branches;
   }
 
   // Git 状态只影响改动徽标；非 Git 仓库或 Git 不可用不应阻断目录浏览。
   private async refreshGitBranch(
     seq: number,
-    snapshot: RemoteSourceSnapshot,
-    entries: FsEntry[]
+    snapshot: RemoteSourceSnapshot
   ): Promise<void> {
     try {
       const gitResp: GitStatusResponse = await snapshot.source.getGitStatus(snapshot.sessionId,
@@ -689,14 +809,26 @@ export struct FilesWorkbenchTab {
       if (!this.isLatestTree(seq, snapshot)) {
         return;
       }
-      this.focus.activeGitBranch = gitResp.branch.length > 0 ? gitResp.branch : '—';
-      this.focus.activeGitChangedCount = countGitChangedFiles(gitResp, entries);
+      this.branchStatus = gitResp;
+      if (this.focus.activeWorkspaceTab === 'files') {
+        this.focus.activeGitBranch = gitResp.branch.length > 0 ? gitResp.branch : '—';
+        this.syncGitChangedCount();
+      }
     } catch (_err) {
       if (!this.isLatestTree(seq, snapshot)) {
         return;
       }
-      this.focus.activeGitBranch = '—';
-      this.focus.activeGitChangedCount = 0;
+      if (this.focus.activeWorkspaceTab === 'files') {
+        this.focus.activeGitBranch = '—';
+        this.focus.activeGitChangedCount = 0;
+      }
+    }
+  }
+
+  private syncGitChangedCount(): void {
+    const status: GitStatusResponse | undefined = this.branchStatus;
+    if (status !== undefined && this.focus.activeWorkspaceTab === 'files') {
+      this.focus.activeGitChangedCount = countGitChangedFiles(status, this.entries);
     }
   }
 
@@ -713,7 +845,7 @@ export struct FilesWorkbenchTab {
   }
 
   private async ensureDirLoaded(dirPath: string): Promise<void> {
-    if (this.loadState.isLoaded(dirPath) || this.loadState.isLoading(dirPath)) {
+    if (this.loadState.isLoading(dirPath) || (this.loadState.isLoaded(dirPath) && !this.loadState.isFailed(dirPath))) {
       return;
     }
     const block: string = this.accessBlockReason();
@@ -721,42 +853,9 @@ export struct FilesWorkbenchTab {
     if (block.length > 0) {
       return;
     }
-    const seq: number = this.dirSeq;
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(this.focus.activeSessionId,
       this.focus.activeHostId);
-    this.loadState.markLoading(dirPath, true);
-    this.rebuildRows();
-    try {
-      const resp: FsListResponse = await snapshot.source.listSessionFiles(snapshot.sessionId,
-        this.listRequest(dirPath.length > 0 ? dirPath : FS_ROOT_PATH), snapshot.hostId);
-      if (!this.isLatestDir(seq, snapshot)) {
-        return;
-      }
-      const raw: FsEntry[] = flattenFsListEntries(resp, dirPath);
-      let children: FsEntry[] = directChildrenOf(raw, dirPath);
-      if (children.length === 0 && raw.length > 0) {
-        // 少数宿主按目录内相对路径或其它分组返回，取原始集合做兜底，避免整棵子树空白。
-        children = raw;
-      }
-      this.entries = mergeFsEntries(this.entries, children);
-      this.gitOverrides = this.buildGitOverrides(this.entries);
-      this.truncated = this.truncated || resp.truncated;
-      // 以合并后的目录树为准判断是否空目录：上层响应可能已包含子节点（例如演示数据）。
-      const directCount: number = countDirectChildren(this.entries, dirPath);
-      this.loadState.markLoaded(dirPath, directCount === 0 && raw.length > 0 ? raw.length : directCount);
-      this.sleeping = false;
-      this.rebuildRows();
-    } catch (err) {
-      if (!this.isLatestDir(seq, snapshot)) {
-        return;
-      }
-      const info: WorkspaceErrorInfo = describeWorkspaceError(err, '子目录加载失败', '点按该目录可重新加载。');
-      if (info.kind === 'sleeping') {
-        this.sleeping = true;
-      }
-      this.loadState.markFailed(dirPath);
-      this.rebuildRows();
-    }
+    await this.refreshDirectory(dirPath, this.dirSeq, snapshot);
   }
 
   private rebuildRows(): void {
@@ -783,7 +882,9 @@ export struct FilesWorkbenchTab {
     const seq: number = this.previewSeq + 1;
     this.previewSeq = seq;
     this.previewLoading = true;
+    this.previewErrorTitle = '';
     this.previewError = '';
+    this.previewErrorRetryable = true;
     try {
       const doc: PreviewDocument = await readWorkspacePreview(snapshot, path);
       if (!this.isLatestPreview(seq, snapshot, path)) {
@@ -796,19 +897,17 @@ export struct FilesWorkbenchTab {
       this.previewSource = snapshot;
       this.preview = doc;
       this.rebuildBreadcrumb();
-      this.sleeping = false;
     } catch (err) {
       if (!this.isLatestPreview(seq, snapshot, path)) {
         return;
       }
       const info: WorkspaceErrorInfo = describeWorkspaceError(err, '预览加载失败', '可重新点按该文件再次读取。');
-      if (info.kind === 'sleeping') {
-        this.sleeping = true;
-        this.previewError = '';
-      } else {
-        this.preview = new PreviewDocument();
-        this.previewError = `${info.title}：${info.description}`;
-      }
+      this.preview = new PreviewDocument();
+      this.previewSource = undefined;
+      this.previewErrorTitle = info.title;
+      this.previewError = info.description;
+      this.previewErrorRetryable = info.retryable;
+      this.rebuildBreadcrumb();
     } finally {
       if (this.isLatestPreview(seq, snapshot, path)) {
         this.previewLoading = false;
@@ -939,6 +1038,7 @@ export struct FilesWorkbenchTab {
       this.searchErrorDiag = '';
       return;
     }
+    this.treeCollapsed = false;
     if (this.submittedQuery.trim().length > 0) {
       void this.runSearch();
     }
@@ -1054,7 +1154,12 @@ export struct FilesWorkbenchTab {
       this.previewHighlightLine = 0;
       this.previewHighlightPath = '';
     }
+    this.previewErrorTitle = '';
     this.previewError = '';
+    this.previewErrorRetryable = true;
+    if (!this.splitMode) {
+      this.treeCollapsed = true;
+    }
     if (this.focus.openedFilePath === path) {
       void this.loadPreview(path);
       return;
@@ -1083,8 +1188,7 @@ export struct FilesWorkbenchTab {
   }
 
   private quoteToChat(): void {
-    const target: string = this.preview.path.length > 0 ? this.preview.path : this.focus.openedFilePath;
-    this.quotePathToChat(target);
+    this.quotePathToChat(this.selectedFilePath());
   }
 
   private async downloadFile(): Promise<void> {
@@ -1095,13 +1199,13 @@ export struct FilesWorkbenchTab {
     }
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(this.focus.activeSessionId,
       this.focus.activeHostId);
-    const path: string = this.focus.openedFilePath;
+    const path: string = this.selectedFilePath();
     await this.download.save(this.getUIContext().getHostContext(), snapshot, path,
-      (): boolean => !this.disposed && this.focus.openedFilePath === path);
+      (): boolean => !this.disposed && this.selectedFilePath() === path);
   }
 
   private openFullscreenPreview(): void {
-    const target: string = this.preview.path.length > 0 ? this.preview.path : this.focus.openedFilePath;
+    const target: string = this.selectedFilePath();
     const transitionId: string = this.focus.geometryTransitionId.length > 0
       ? this.focus.geometryTransitionId
       : `kimi_file_${target}`;
@@ -1119,7 +1223,8 @@ export struct FilesWorkbenchTab {
   }
 
   private rebuildBreadcrumb(): void {
-    const target: string = this.preview.path.length > 0 ? this.preview.path : this.scopePath;
+    const selected: string = this.selectedFilePath();
+    const target: string = selected.length > 0 ? selected : this.scopePath;
     this.breadcrumbParts = target.length === 0 ? [] : target.split('/');
   }
 
@@ -1136,7 +1241,7 @@ export struct FilesWorkbenchTab {
   }
 
   private isActiveFileSegment(index: number): boolean {
-    return this.preview.path.length > 0 && index === this.breadcrumbParts.length - 1;
+    return this.selectedFilePath().length > 0 && index === this.breadcrumbParts.length - 1;
   }
 
   private drillDownTo(index: number): void {
@@ -1176,66 +1281,88 @@ export struct FilesWorkbenchTab {
   }
 
   private treeHeight(): Length {
-    if (this.splitMode) {
+    if (this.splitMode || !this.hasActiveFilePreview()) {
       return '100%';
+    }
+    if (this.treeCollapsed) {
+      return TREE_COLLAPSED_HEIGHT;
     }
     if (this.mode === 'search') {
       return this.searchScope === 'content' ? GREP_COMPACT_HEIGHT : TREE_COMPACT_HEIGHT;
     }
-    return this.treeCollapsed ? TREE_COLLAPSED_HEIGHT : TREE_COMPACT_HEIGHT;
+    return TREE_COMPACT_HEIGHT;
   }
 
   @Builder
   private renderSearchRow(): void {
     Column({ space: KimiSpacing.XXS }) {
-      Row({ space: KimiSpacing.XS }) {
-        WsSegmentedSwitch({
-          options: SEARCH_MODE_LABELS,
-          selectedIndex: this.mode === 'tree' ? 0 : 1,
-          isDark: this.isDark,
-          onSelect: (index: number) => {
-            this.switchMode(index === 0 ? 'tree' : 'search');
-          }
-        })
-          .width(this.splitMode ? 128 : 150)
-
-        if (this.mode === 'search') {
-          TextInput({
-            text: this.query,
-            placeholder: this.searchScope === 'content' ? '搜索代码内容…' : '搜索文件名…'
-          })
-            .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontColor(this.palette().textPrimary)
-            .placeholderColor(this.palette().textTertiary)
-            .backgroundColor(this.palette().surfaceSubtle)
-            .borderRadius(KimiRadius.PILL)
-            .constraintSize({ minHeight: 32 })
-            .layoutWeight(1)
-            .onChange((value: string) => {
-              this.query = value;
-              if (value.trim().length === 0) {
-                this.clearSearchState();
-              }
-            })
-            .onSubmit(() => {
-              this.submittedQuery = this.query.trim();
-              void this.runSearch();
-            })
-        } else {
-          Blank()
-          if (!this.splitMode && !this.treeCollapsed) {
-            Text('收起目录')
-              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-              .fontColor(this.palette().accentLink)
-              .onClick(() => {
-                this.toggleTree();
-              })
-          }
-        }
-      }
-      .width('100%')
-
       if (this.mode === 'search') {
+        Row({ space: KimiSpacing.XS }) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(15)
+              .fontColor([this.palette().textSecondary])
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(this.palette().surfaceSubtle)
+          .accessibilityText('返回目录')
+          .flexShrink(0)
+          .onClick(() => {
+            this.switchMode('tree');
+          })
+
+          Row({ space: 4 }) {
+            TextInput({
+              text: this.query,
+              placeholder: this.searchScope === 'content' ? '搜索代码内容…' : '搜索文件名…'
+            })
+              .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+              .fontColor(this.palette().textPrimary)
+              .placeholderColor(this.palette().textTertiary)
+              .backgroundColor(Color.Transparent)
+              .constraintSize({ minHeight: 36 })
+              .layoutWeight(1)
+              .onChange((value: string) => {
+                this.query = value;
+                this.treeCollapsed = false;
+                if (value.trim().length === 0) {
+                  this.clearSearchState();
+                }
+              })
+              .onSubmit(() => {
+                this.submittedQuery = this.query.trim();
+                this.treeCollapsed = false;
+                void this.runSearch();
+              })
+
+            if (this.query.length > 0) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([this.palette().textTertiary])
+              }
+              .width(36)
+              .height(36)
+              .backgroundColor(Color.Transparent)
+              .accessibilityText('清空搜索')
+              .flexShrink(0)
+              .onClick(() => {
+                this.query = '';
+                this.treeCollapsed = false;
+                this.clearSearchState();
+              })
+            }
+          }
+          .layoutWeight(1)
+          .padding({ left: 10, right: this.query.length > 0 ? 2 : 10 })
+          .borderRadius(KimiRadius.PILL)
+          .backgroundColor(this.palette().surfaceSubtle)
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
         Row({ space: KimiSpacing.XS }) {
           WsSegmentedSwitch({
             options: SEARCH_SCOPE_LABELS,
@@ -1279,6 +1406,42 @@ export struct FilesWorkbenchTab {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
+      } else {
+        Row({ space: KimiSpacing.XS }) {
+          Row() {
+            this.renderBreadcrumb()
+          }
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+
+          if (!this.splitMode && !this.treeCollapsed && this.hasActiveFilePreview()) {
+            Text('收起')
+              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+              .fontColor(this.palette().accentLink)
+              .padding({ left: 6, right: 6, top: 6, bottom: 6 })
+              .constraintSize({ minHeight: 36 })
+              .flexShrink(0)
+              .onClick(() => {
+                this.toggleTree();
+              })
+          }
+
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .fontColor([this.palette().textSecondary])
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(this.palette().surfaceSubtle)
+          .accessibilityText('搜索文件')
+          .flexShrink(0)
+          .onClick(() => {
+            this.switchMode('search');
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
     }
     .width('100%')
@@ -1301,9 +1464,9 @@ export struct FilesWorkbenchTab {
         Repeat(this.breadcrumbParts)
           .each((repeatItem: RepeatItem<string>) => {
             Row({ space: 3 }) {
-              Text('›')
-                .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-                .fontColor(this.palette().textTertiary)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(10)
+                .fontColor([this.palette().textTertiary])
               Text(repeatItem.item)
                 .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
                 .fontFamily('HarmonyOS Sans Mono')
@@ -1317,6 +1480,7 @@ export struct FilesWorkbenchTab {
                   }
                 })
             }
+            .alignItems(VerticalAlign.Center)
           })
           .key((segment: string, index: number) => `${index}-${segment}`)
       }
@@ -1360,6 +1524,7 @@ export struct FilesWorkbenchTab {
           diagnosticCode: this.searchErrorDiag,
           actionLabel: '重试',
           isDark: this.isDark,
+          fontScale: this.prefs.appFontScale,
           onAction: () => {
             void this.runSearch();
           }
@@ -1443,6 +1608,7 @@ export struct FilesWorkbenchTab {
           diagnosticCode: this.searchErrorDiag,
           actionLabel: '重试',
           isDark: this.isDark,
+          fontScale: this.prefs.appFontScale,
           onAction: () => {
             void this.runSearch();
           }
@@ -1544,6 +1710,7 @@ export struct FilesWorkbenchTab {
           .key((row: FileTreeRow) => row.path)
           .virtualScroll()
       }
+      .maintainVisibleContentPosition(true)
       .width('100%')
       .layoutWeight(1)
       .cachedCount(10)
@@ -1555,26 +1722,49 @@ export struct FilesWorkbenchTab {
   @Builder
   private renderFilePanel(): void {
     Column({ space: KimiSpacing.XS }) {
-      if (this.treeCollapsed && !this.splitMode && this.mode !== 'search') {
+      if (this.treeError.length > 0) {
+        Scroll() {
+          StatusPlaceholderCard({
+            tone: 'error',
+            title: this.treeErrorTitle.length > 0 ? this.treeErrorTitle : '文件目录加载失败',
+            description: this.treeError,
+            diagnosticCode: this.treeErrorDiag,
+            actionLabel: '重试',
+            isDark: this.isDark,
+            fontScale: this.prefs.appFontScale,
+            onAction: () => {
+              void this.reloadAll();
+            }
+          })
+        }
+        .align(Alignment.TopStart)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .constraintSize({ maxHeight: 140 })
+      }
+      if (this.treeCollapsed && !this.splitMode && this.hasActiveFilePreview()) {
         Row({ space: KimiSpacing.XS }) {
-          Text(`${this.rootCount} 项`)
+          Text('当前文件')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().textSecondary)
-          Text(this.preview.path.length > 0 ? truncateMiddle(this.preview.path, 30) : '未选择文件')
+          Text(this.selectedFilePath().length > 0 ? truncateMiddle(this.selectedFilePath(), 30) : '未选择文件')
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().textTertiary)
             .layoutWeight(1)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text('展开')
+          Text('展开列表')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().accentLink)
+            .padding({ left: 6, right: 2, top: 6, bottom: 6 })
+            .constraintSize({ minHeight: 36 })
             .onClick(() => {
               this.toggleTree();
             })
         }
         .width('100%')
-        .padding({ left: KimiSpacing.SM, right: KimiSpacing.SM, top: 6, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: KimiSpacing.SM, right: KimiSpacing.SM, top: 4, bottom: 4 })
         .borderRadius(KimiRadiusScale.MEDIUM)
         .backgroundColor(this.palette().surfaceSubtle)
       } else {
@@ -1611,7 +1801,7 @@ export struct FilesWorkbenchTab {
         filled: true,
         isDark: this.isDark,
         compact: !this.splitMode,
-        isEnabled: this.preview.path.length > 0,
+        isEnabled: this.selectedFilePath().length > 0,
         onTap: () => {
           this.quoteToChat();
         }
@@ -1621,7 +1811,7 @@ export struct FilesWorkbenchTab {
         tone: 'neutral',
         isDark: this.isDark,
         compact: !this.splitMode,
-        isEnabled: this.preview.path.length > 0 && !this.download.busy,
+        isEnabled: this.selectedFilePath().length > 0 && !this.download.busy,
         onTap: () => {
           void this.downloadFile();
         }
@@ -1631,7 +1821,7 @@ export struct FilesWorkbenchTab {
         tone: 'neutral',
         isDark: this.isDark,
         compact: !this.splitMode,
-        isEnabled: this.preview.path.length > 0,
+        isEnabled: this.selectedFilePath().length > 0,
         onTap: () => {
           this.openFullscreenPreview();
         }
@@ -1646,7 +1836,7 @@ export struct FilesWorkbenchTab {
     Column({ space: KimiSpacing.XS }) {
       Row({ space: KimiSpacing.XS }) {
         Column({ space: 2 }) {
-          Text(this.preview.name.length > 0 ? this.preview.name : '未选择文件')
+          Text(this.selectedFilePath().length > 0 ? nameOfPath(this.selectedFilePath()) : '未选择文件')
             .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette().textPrimary)
@@ -1695,17 +1885,28 @@ export struct FilesWorkbenchTab {
         WsSkeleton({ isDark: this.isDark, label: '正在读取电脑文件…' })
       } else if (this.previewError.length > 0) {
         Column({ space: 4 }) {
+          if (this.previewErrorTitle.length > 0) {
+            Text(this.previewErrorTitle)
+              .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().textPrimary)
+              .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
+              .width('100%')
+          }
           Text(this.previewError)
             .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
             .fontColor(this.palette().textSecondary)
             .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
             .width('100%')
-          Text('点按重新读取')
-            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-            .fontColor(this.palette().accentLink)
-            .onClick(() => {
-              void this.loadPreview(this.focus.openedFilePath);
-            })
+          if (this.previewErrorRetryable) {
+            Text('点按重新读取')
+              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+              .fontColor(this.palette().accentLink)
+              .margin({ top: 2 })
+              .onClick(() => {
+                void this.loadPreview(this.selectedFilePath());
+              })
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -1724,8 +1925,9 @@ export struct FilesWorkbenchTab {
         StatusPlaceholderCard({
           tone: 'empty',
           title: '选择一个文件开始预览',
-          description: '支持代码着色、Markdown、JSON、CSV 表格、PDF 与图片预览。',
-          isDark: this.isDark
+          description: '支持代码着色、Markdown、JSON、HTML、SVG、CSV 表格、PDF 与图片预览。',
+          isDark: this.isDark,
+          fontScale: this.prefs.appFontScale
         })
       }
     }
@@ -1783,24 +1985,7 @@ export struct FilesWorkbenchTab {
             diagnosticCode: 'HTTP_504 / HOST_SLEEPING',
             actionLabel: '重新连接',
             isDark: this.isDark,
-            onAction: () => {
-              void this.reloadAll();
-            }
-          })
-        }
-        .align(Alignment.TopStart)
-        .scrollBar(BarState.Off)
-        .width('100%')
-        .layoutWeight(1)
-      } else if (this.treeError.length > 0) {
-        Scroll() {
-          StatusPlaceholderCard({
-            tone: 'error',
-            title: this.treeErrorTitle.length > 0 ? this.treeErrorTitle : '文件目录加载失败',
-            description: this.treeError,
-            diagnosticCode: this.treeErrorDiag,
-            actionLabel: '重试',
-            isDark: this.isDark,
+            fontScale: this.prefs.appFontScale,
             onAction: () => {
               void this.reloadAll();
             }
@@ -1834,6 +2019,13 @@ export struct FilesWorkbenchTab {
           .width('100%')
           .layoutWeight(1)
           .alignItems(VerticalAlign.Top)
+        } else if (!this.hasActiveFilePreview()) {
+          Column() {
+            this.renderFilePanel()
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .padding({ bottom: this.isSheetMode ? 0 : this.bottomReserveVp })
         } else {
           this.renderFilePanel()
           Scroll() {

@@ -354,6 +354,7 @@ export interface McpStdioServerConfig {
   cwd?: string;
   executor?: McpExecutorKind;
   environmentId?: string;
+  runtimeId?: string;
   enabled?: boolean;
   deferred?: boolean;
   startupTimeoutMs?: number;

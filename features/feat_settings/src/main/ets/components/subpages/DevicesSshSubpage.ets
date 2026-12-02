@@ -567,6 +567,7 @@ export struct DevicesSshSubpage {
               description: '唤醒后可刷新通道与 SSH 状态',
               actionLabel: '重新探活',
               isDark: this.focus.isDarkTheme(),
+              fontScale: this.prefs.appFontScale,
               onAction: (): void => {
                 void this.wakeUpHost();
               }

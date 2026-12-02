@@ -126,6 +126,7 @@ function makeTurnItem(overrides = {}) {
 function makeTurn(turnId, items, status = 'ended', extra = {}) {
   const turn = new ConversationTurnState();
   turn.turnId = turnId;
+  turn.ordinal = extra.ordinal ?? 0;
   turn.status = status;
   turn.items = items;
   if (extra.outcome !== undefined) {
@@ -218,9 +219,12 @@ function createSideChatHarness(options = {}) {
       submittedPrompts.push({ sessionId, request, hostId });
       return { status: options.submitStatus ?? 'accepted' };
     },
-    async listAgentTurns(sessionId, agentId, _cursor, _limit, hostId) {
-      listTurnsCalls.push({ sessionId, agentId, hostId });
-      return { turns: turnsPages };
+    async listAgentTurns(sessionId, agentId, cursor, _limit, hostId) {
+      listTurnsCalls.push({ sessionId, agentId, cursor, hostId });
+      if (options.getPage) {
+        return options.getPage(cursor);
+      }
+      return { turns: turnsPages, hasMore: false };
     },
     async closeAgent(sessionId, agentId, hostId) {
       closedAgents.push({ sessionId, agentId, hostId });
@@ -749,4 +753,110 @@ test('side chat presentation helpers strip ANSI codes and format tool call badge
   assert.equal(presented.statusLabel, '等待审批');
   assert.equal(presented.tone, 'amber');
   assert.equal(presented.detail, 'src/App.ets');
+});
+
+
+function historyTurn(ordinal, itemId, status = 'ended') {
+  return makeTurn(`turn-${ordinal}`, [makeTurnItem({ itemId, status, text: itemId })], status, { ordinal });
+}
+
+function boundaryTurn() {
+  return makeTurn('turn-2', [
+    makeTurnItem({ itemId: 'parent-item-in-boundary-turn' }),
+    makeTurnItem({ itemId: 'fork', type: 'system', systemKind: 'fork_boundary' }),
+    makeTurnItem({ itemId: 'first-side-item' })
+  ], 'ended', { ordinal: 2 });
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+test('side chat walks older pages to the boundary and preserves verified history across latest-page refreshes', async () => {
+  const older = deferred();
+  let latest = { turns: [historyTurn(4, 'side-4'), historyTurn(5, 'side-5')], hasMore: true };
+  const h = createSideChatHarness({ getPage(cursor) {
+    if (cursor === 4) return { turns: [historyTurn(3, 'side-3')], hasMore: true };
+    if (cursor === 3) return older.promise;
+    assert.equal(cursor, undefined);
+    return latest;
+  } });
+  const view = h.controller.activateCurrentScope();
+  await flushMicrotasks(16);
+  assert.deepEqual(h.listTurnsCalls.map((call) => call.cursor), [undefined, 4, 3]);
+  assert.deepEqual(view.items, []);
+
+  older.resolve({ turns: [historyTurn(1, 'parent'), boundaryTurn()], hasMore: true });
+  await flushMicrotasks();
+  assert.equal(view.lastBoundarySeen, true);
+  assert.deepEqual(view.items.map((item) => item.itemId), ['first-side-item', 'side-3', 'side-4', 'side-5']);
+
+  latest = { turns: [historyTurn(5, 'side-5'), historyTurn(6, 'side-6')], hasMore: true };
+  h.focus.realtimeChannelRevision += 1;
+  h.controller.syncForRealtimeChannelChange();
+  await flushMicrotasks(12);
+  assert.deepEqual(h.listTurnsCalls.map((call) => call.cursor), [undefined, 4, 3, undefined]);
+  assert.deepEqual(view.items.map((item) => item.itemId), ['first-side-item', 'side-3', 'side-4', 'side-5', 'side-6']);
+
+  h.emitWsFrame({ type: 'item.delta', sessionId: 'sess-1', agentId: 'btw-1', turnId: 'turn-2',
+    itemId: 'parent-item-in-boundary-turn', field: 'text', delta: 'private' });
+  h.emitWsFrame({ type: 'turns', sessionId: 'sess-1', agentId: 'btw-1', turns: latest.turns, hasMore: true });
+  assert.deepEqual(view.items.map((item) => item.itemId), ['first-side-item', 'side-3', 'side-4', 'side-5', 'side-6']);
+});
+
+test('side chat retries a failed boundary lookup without publishing an ambiguous partial page', async () => {
+  let readable = false;
+  const h = createSideChatHarness({ getPage(cursor) {
+    if (cursor === undefined) return { turns: [historyTurn(3, 'side')], hasMore: true };
+    assert.equal(cursor, 3);
+    if (!readable) throw new Error('temporary network error');
+    return { turns: [historyTurn(1, 'parent'), boundaryTurn()], hasMore: false };
+  } });
+  const view = h.controller.activateCurrentScope();
+  await flushMicrotasks(12);
+  assert.equal(view.errorKind, 'history');
+  assert.deepEqual(view.items, []);
+
+  readable = true;
+  h.controller.retry(view.scopeKey);
+  await flushMicrotasks();
+  assert.equal(view.errorKind, '');
+  assert.deepEqual(view.items.map((item) => item.itemId), ['first-side-item', 'side']);
+});
+
+test('accepted side chat submissions complete with pending history and stale responses cannot resurrect turns', async () => {
+  const firstReload = deferred();
+  const secondReload = deferred();
+  const pages = [{ turns: [boundaryTurn()], hasMore: false }, firstReload.promise, secondReload.promise];
+  const h = createSideChatHarness({ getPage: () => pages.shift() });
+  const view = h.controller.activateCurrentScope();
+  await flushMicrotasks(12);
+
+  const firstSubmit = h.controller.submit(view.scopeKey, '第一问');
+  let completed = false;
+  void firstSubmit.then(() => { completed = true; });
+  await flushMicrotasks();
+  assert.equal(completed, true);
+  assert.equal(view.submitting, false);
+  assert.equal(view.generating, true);
+
+  await h.controller.submit(view.scopeKey, '第二问');
+  h.emitWsFrame({ type: 'turn.started', sessionId: 'sess-1', agentId: 'btw-1', turn: { turnId: 'turn-4', ordinal: 4 } });
+  h.emitWsFrame({ type: 'item.started', sessionId: 'sess-1', agentId: 'btw-1', turnId: 'turn-4',
+    item: makeTurnItem({ itemId: 'new', status: 'running', text: 'Live reply' }) });
+  h.emitWsFrame({ type: 'item.removed', sessionId: 'sess-1', agentId: 'btw-1', itemId: 'removed' });
+  h.emitWsFrame({ type: 'turn.ended', sessionId: 'sess-1', agentId: 'btw-1',
+    turn: { turnId: 'turn-4', ordinal: 4, status: 'ended' } });
+  secondReload.resolve({ turns: [boundaryTurn(), historyTurn(3, 'removed'), historyTurn(4, 'new', 'running')], hasMore: false });
+  firstReload.reject(new Error('earlier history failed'));
+  await flushMicrotasks(12);
+
+  assert.equal(h.submittedPrompts.length, 2);
+  assert.equal(view.generating, false);
+  assert.equal(view.errorKind, '');
+  assert.deepEqual(view.items.map((item) => [item.itemId, item.status, item.text]),
+    [['first-side-item', 'ended', ''], ['new', 'ended', 'Live reply']]);
 });

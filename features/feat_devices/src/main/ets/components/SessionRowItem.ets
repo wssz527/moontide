@@ -48,7 +48,9 @@ export struct SessionRowItem {
   }
 
   private active(): boolean {
-    return this.focus.activeSessionId.length > 0 && this.focus.activeSessionId === this.session().id;
+    return this.focus.activeSessionId.length > 0 &&
+      this.focus.activeSessionId === this.session().id &&
+      this.focus.activeHostId.trim() === this.session().hostId.trim();
   }
 
   private pinned(): boolean {

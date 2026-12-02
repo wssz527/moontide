@@ -296,6 +296,8 @@ export struct AskUserQuestionCard {
               .layoutWeight(1)
           }
           .width('100%')
+          .constraintSize({ minHeight: 36 })
+          .padding({ top: 6, bottom: 6 })
           .onClick(() => {
             const draft: QuestionDraft | undefined = this.draftFor(question.id);
             if (draft === undefined) {
@@ -314,6 +316,9 @@ export struct AskUserQuestionCard {
                 : '输入自定义回答'
             })
               .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+              .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
+              .fontColor(this.palette().textPrimary)
+              .placeholderColor(this.palette().textTertiary)
               .constraintSize({ minHeight: 48 })
               .width('100%')
               .borderRadius(KimiRadius.XS)

@@ -253,6 +253,7 @@ export struct GitDiffWorkbenchTab {
   @Local private diffErrorTitle: string = '';
   @Local private diffErrorText: string = '';
   @Local private diffErrorDiag: string = '';
+  @Local private turnOverviewError: WorkspaceErrorInfo = new WorkspaceErrorInfo();
   @Local private gitUnavailable: boolean = false;
   @Local private accessNotice: string = '';
   @Local private listCollapsed: boolean = false;
@@ -264,7 +265,7 @@ export struct GitDiffWorkbenchTab {
 
   aboutToAppear(): void {
     this.disposed = false;
-    this.listCollapsed = this.compactMode && !this.splitMode;
+    this.listCollapsed = false;
     if (this.focus.activeWorkspaceTab !== 'diff') {
       return;
     }
@@ -308,6 +309,7 @@ export struct GitDiffWorkbenchTab {
     this.errorText = '';
     this.errorDiag = '';
     this.gitUnavailable = false;
+    this.turnOverviewError = new WorkspaceErrorInfo();
     this.loading = false;
     this.diffLoading = false;
   }
@@ -360,6 +362,7 @@ export struct GitDiffWorkbenchTab {
     this.errorText = '';
     this.errorDiag = '';
     this.gitUnavailable = false;
+    this.turnOverviewError = new WorkspaceErrorInfo();
     if (block.length > 0) {
       this.diffSeq += 1;
       this.resetOverviewState();
@@ -434,22 +437,25 @@ export struct GitDiffWorkbenchTab {
       if (!this.isLatestOverview(seq, snapshot)) {
         return;
       }
-      const turnNumber: number = await this.resolveLatestTurnNumber(snapshot);
-      if (!this.isLatestOverview(seq, snapshot)) {
-        return;
-      }
+      let turnNumber: number = 0;
       let turnChanges: TurnFileHistoryChange[] = [];
       let turnRecorded: boolean = false;
-      if (turnNumber > 0) {
-        try {
+      try {
+        turnNumber = await this.resolveLatestTurnNumber(snapshot);
+        if (!this.isLatestOverview(seq, snapshot)) {
+          return;
+        }
+        if (turnNumber > 0) {
           const turnResp: TurnFileHistoryChangesResponse = await snapshot.source.getTurnFileChanges(snapshot.sessionId,
             turnNumber, snapshot.hostId);
           turnChanges = turnResp.changes;
           turnRecorded = turnResp.recorded;
-        } catch (_err) {
-          turnChanges = [];
-          turnRecorded = false;
         }
+      } catch (err) {
+        if (!this.isLatestOverview(seq, snapshot)) {
+          return;
+        }
+        this.turnOverviewError = describeWorkspaceError(err, '本轮改动读取失败', '请稍后重试本轮改动。');
       }
       if (!this.isLatestOverview(seq, snapshot)) {
         return;
@@ -482,7 +488,18 @@ export struct GitDiffWorkbenchTab {
 
       const target: string = this.resolveInitialPath();
       if (target.length > 0) {
+        if (!this.splitMode) {
+          this.listCollapsed = true;
+        }
         await this.loadActiveDiff(target, snapshot);
+      } else if (this.sourceMode === 'turn') {
+        this.diffSeq += 1;
+        this.selectedPath = '';
+        this.listCollapsed = false;
+        this.diffLoading = false;
+        this.parsed = new ParsedDiff();
+      } else {
+        this.listCollapsed = false;
       }
     } finally {
       if (this.isLatestOverview(seq, snapshot)) {
@@ -501,27 +518,20 @@ export struct GitDiffWorkbenchTab {
   }
 
   private async resolveLatestTurnNumber(snapshot: RemoteSourceSnapshot): Promise<number> {
-    try {
-      const page: AgentTurnsPage = await snapshot.source.listAgentTurns(snapshot.sessionId, 'main',
-        undefined, undefined, snapshot.hostId);
-      if (!DataSourceProvider.isRemoteSourceCurrent(snapshot)) {
-        return 0;
+    const page: AgentTurnsPage = await snapshot.source.listAgentTurns(snapshot.sessionId, 'main',
+      undefined, undefined, snapshot.hostId);
+    let latest: number = 0;
+    for (let i = 0; i < page.turns.length; i++) {
+      const turn: ConversationTurnState = page.turns[i];
+      if (turn.kind === 'agent') {
+        latest = Math.max(latest, turn.turnNumber ?? 0);
       }
-      let latest: number = 0;
-      for (let i = 0; i < page.turns.length; i++) {
-        const turn: ConversationTurnState = page.turns[i];
-        if (turn.kind !== 'agent') {
-          continue;
-        }
-        const candidate: number = turn.turnNumber ?? 0;
-        if (candidate > latest) {
-          latest = candidate;
-        }
-      }
-      return latest;
-    } catch (_err) {
-      return 0;
     }
+    return latest;
+  }
+
+  private hasTurnOverviewError(): boolean {
+    return this.sourceMode === 'turn' && this.turnOverviewError.title.length > 0;
   }
 
   private matchesActiveList(path: string): boolean {
@@ -561,6 +571,8 @@ export struct GitDiffWorkbenchTab {
     if (next === this.sourceMode) {
       return;
     }
+    this.diffSeq += 1;
+    this.diffLoading = false;
     this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
       this.sourceMode = next;
       this.selectedPath = '';
@@ -575,7 +587,11 @@ export struct GitDiffWorkbenchTab {
     // 用刚切换后的 next 计算目标，避免读到 animateTo 闭包里尚未生效的旧状态。
     const target: string = this.resolveInitialPathFor(next);
     if (target.length === 0) {
+      this.listCollapsed = false;
       return;
+    }
+    if (!this.splitMode) {
+      this.listCollapsed = true;
     }
     if (next === 'turn') {
       // 服务端只给本轮 before/after 内容，候选文件可能没有文本差异：
@@ -686,7 +702,9 @@ export struct GitDiffWorkbenchTab {
       await this.loadGitDiff(path, snapshot);
       return;
     }
-    await this.loadTurnDiff(path, snapshot);
+    if (!this.hasTurnOverviewError() && this.matchesActiveList(path)) {
+      await this.loadTurnDiff(path, snapshot);
+    }
   }
 
   private retryActiveDiff(): void {
@@ -699,6 +717,9 @@ export struct GitDiffWorkbenchTab {
   private openDiffTarget(path: string): void {
     if (path.length === 0) {
       return;
+    }
+    if (!this.splitMode) {
+      this.listCollapsed = true;
     }
     this.focus.openWorkspaceDiff(path, false, `kimi_diff_${path}`);
     // 总线路径未变化时 @Monitor 不会触发，这里无条件补齐加载；
@@ -872,6 +893,10 @@ export struct GitDiffWorkbenchTab {
     });
   }
 
+  private hasActiveDiffPreview(): boolean {
+    return this.selectedPath.length > 0 || this.diffLoading;
+  }
+
   private toggleList(): void {
     this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
       this.listCollapsed = !this.listCollapsed;
@@ -883,7 +908,7 @@ export struct GitDiffWorkbenchTab {
   }
 
   private listHeight(): Length {
-    if (this.splitMode) {
+    if (this.splitMode || !this.hasActiveDiffPreview()) {
       return '100%';
     }
     return this.listCollapsed ? LIST_COLLAPSED_HEIGHT : LIST_COMPACT_HEIGHT;
@@ -960,9 +985,10 @@ export struct GitDiffWorkbenchTab {
   private renderBranchStrip(): void {
     Column({ space: KimiSpacing.XS }) {
       Row({ space: KimiSpacing.XS }) {
-        Text('⎇')
-          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-          .fontColor(this.palette().textTertiary)
+        SymbolGlyph($r('sys.symbol.arrow_triangle_divide'))
+          .fontSize(13)
+          .fontColor([this.palette().textTertiary])
+          .flexShrink(0)
 
         // 分支名占用剩余宽度并单行省略，绝不挤压右侧计数与 PR 药丸。
         Text(this.overview.branch)
@@ -1006,7 +1032,9 @@ export struct GitDiffWorkbenchTab {
       Row({ space: KimiSpacing.XS }) {
         Text(this.sourceMode === 'git'
           ? `${this.overview.changedFiles.length} 个改动文件`
-          : (this.overview.turnNumber > 0 ? `第 ${this.overview.turnNumber} 回合` : '暂无回合改动'))
+          : (this.hasTurnOverviewError() ? '本轮改动未能读取' :
+            (this.loading && this.overview.turnNumber === 0 ? '正在读取本轮改动…' :
+              (this.overview.turnNumber > 0 ? `第 ${this.overview.turnNumber} 回合` : '暂无回合改动'))))
           .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontColor(this.palette().textTertiary)
           .layoutWeight(1)
@@ -1018,10 +1046,11 @@ export struct GitDiffWorkbenchTab {
         Text(this.overview.behind > 0 ? `↓${this.overview.behind}` : '')
           .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontColor(this.palette().textTertiary)
-        if (!this.splitMode && !this.listCollapsed) {
+        if (!this.splitMode && !this.listCollapsed && this.hasActiveDiffPreview()) {
           Text('收起列表')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().accentLink)
+            .padding({ left: 4, right: 2, top: 4, bottom: 4 })
             .onClick(() => {
               this.toggleList();
             })
@@ -1071,7 +1100,7 @@ export struct GitDiffWorkbenchTab {
   @Builder
   private renderFileList(): void {
     Column({ space: 2 }) {
-      if (this.listCollapsed && !this.splitMode) {
+      if (this.listCollapsed && !this.splitMode && this.hasActiveDiffPreview()) {
         Row({ space: KimiSpacing.XS }) {
           Text('当前文件')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
@@ -1085,12 +1114,15 @@ export struct GitDiffWorkbenchTab {
           Text('展开列表')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().accentLink)
+            .padding({ left: 6, right: 2, top: 6, bottom: 6 })
+            .constraintSize({ minHeight: 36 })
             .onClick(() => {
               this.toggleList();
             })
         }
         .width('100%')
-        .padding({ left: KimiSpacing.SM, right: KimiSpacing.SM, top: 6, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: KimiSpacing.SM, right: KimiSpacing.SM, top: 4, bottom: 4 })
         .backgroundColor(this.palette().surfaceSubtle)
         .borderRadius(KimiRadiusScale.MEDIUM)
       } else {
@@ -1208,7 +1240,8 @@ export struct GitDiffWorkbenchTab {
                 : (this.overview.turnNumber > 0
                   ? '从上方文件列表选择文件即可查看本轮前后的文本对比。'
                   : '当前会话还没有可查看的回合改动，完成一轮对话后再回到这里。'),
-              isDark: this.isDark
+              isDark: this.isDark,
+              fontScale: this.prefs.appFontScale
             })
           }
           .align(Alignment.TopStart)
@@ -1236,6 +1269,7 @@ export struct GitDiffWorkbenchTab {
               diagnosticCode: this.diffErrorDiag,
               actionLabel: '重试',
               isDark: this.isDark,
+              fontScale: this.prefs.appFontScale,
               onAction: () => {
                 this.retryActiveDiff();
               }
@@ -1325,6 +1359,28 @@ export struct GitDiffWorkbenchTab {
   }
 
   @Builder
+  private renderTurnOverviewError(): void {
+    Scroll() {
+      StatusPlaceholderCard({
+        tone: 'error',
+        title: this.turnOverviewError.title,
+        description: this.turnOverviewError.description,
+        diagnosticCode: this.turnOverviewError.diagnosticCode,
+        actionLabel: '重试',
+        isDark: this.isDark,
+        fontScale: this.prefs.appFontScale,
+        onAction: () => {
+          void this.reloadOverview();
+        }
+      })
+    }
+    .align(Alignment.TopStart)
+    .scrollBar(BarState.Off)
+    .width('100%')
+    .layoutWeight(1)
+  }
+
+  @Builder
   private renderGitUnavailableBody(): void {
     Scroll() {
       WsNoticeCard({
@@ -1355,6 +1411,7 @@ export struct GitDiffWorkbenchTab {
             diagnosticCode: 'HTTP_504 / HOST_SLEEPING',
             actionLabel: '重新拉取',
             isDark: this.isDark,
+            fontScale: this.prefs.appFontScale,
             onAction: () => {
               void this.reloadOverview();
             }
@@ -1373,6 +1430,7 @@ export struct GitDiffWorkbenchTab {
             diagnosticCode: this.errorDiag,
             actionLabel: '重试',
             isDark: this.isDark,
+            fontScale: this.prefs.appFontScale,
             onAction: () => {
               void this.reloadOverview();
             }
@@ -1384,7 +1442,9 @@ export struct GitDiffWorkbenchTab {
         .layoutWeight(1)
       } else if (this.splitMode) {
         this.renderBranchStrip()
-        if (this.gitUnavailable && this.sourceMode === 'git') {
+        if (this.hasTurnOverviewError()) {
+          this.renderTurnOverviewError()
+        } else if (this.gitUnavailable && this.sourceMode === 'git') {
           this.renderGitUnavailableBody()
         } else {
           Row({ space: KimiSpacing.SM }) {
@@ -1405,8 +1465,17 @@ export struct GitDiffWorkbenchTab {
         }
       } else {
         this.renderBranchStrip()
-        if (this.gitUnavailable && this.sourceMode === 'git') {
+        if (this.hasTurnOverviewError()) {
+          this.renderTurnOverviewError()
+        } else if (this.gitUnavailable && this.sourceMode === 'git') {
           this.renderGitUnavailableBody()
+        } else if (!this.hasActiveDiffPreview()) {
+          Column() {
+            this.renderFileList()
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .padding({ bottom: this.isSheetMode ? 0 : this.bottomReserveVp })
         } else {
           this.renderFileList()
           Column() {

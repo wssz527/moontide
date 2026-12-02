@@ -26,6 +26,7 @@ export struct ToolGroupCard {
   @Param row: ChatRowModel = new ChatRowModel();
   @Param isDark: boolean = false;
   @Require @Param focus: WorkspaceFocusStore;
+  @Param compactWidth: boolean = false;
   @Param sessionId: string = '';
   @Param onOpenRoute?: (routeName: string) => void = undefined;
   @Param onInteractionEnded?: InteractionEndedHandler = undefined;
@@ -191,7 +192,7 @@ export struct ToolGroupCard {
                 row: child,
                 isDark: this.isDark,
                 focus: this.focus,
-                compactWidth: false,
+                compactWidth: this.compactWidth,
                 sessionId: this.sessionId,
                 onOpenRoute: this.onOpenRoute,
                 onInteractionEnded: this.onInteractionEnded,

@@ -610,6 +610,7 @@ export function decodeSessionSummary(raw: JsonRaw): SessionSummary {
   const activityStatus: string = getString(getMap(m, 'activity'), 'status');
   const hasMainTurn: boolean = hasKey(m, 'main_turn_active');
   const mainTurnActive: boolean = getBoolean(m, 'main_turn_active', false);
+  const hasBusy: boolean = hasKey(m, 'busy');
   const busy: boolean = getBoolean(m, 'busy', false);
   s.workspaceId = getString(m, 'workspace_id') || getString(workspace, 'id');
   s.cwd = getString(m, 'cwd') || getString(workspace, 'cwd') || getString(metadata, 'cwd') || getString(meta, 'cwd');
@@ -621,11 +622,15 @@ export function decodeSessionSummary(raw: JsonRaw): SessionSummary {
     activityStatus === 'running' ||
     activityStatus === 'approval' ||
     activityStatus === 'question';
-  const legacyBackground: boolean = !legacyTurn && hasMainTurn && !mainTurnActive && busy;
-  s.activity = legacyTurn
-    ? 'turn'
-    : (legacyBackground ? 'background' : toSessionActivity(getString(m, 'activity')));
-  s.pendingInteraction = toPendingInteraction(getString(m, 'pending_interaction', activityStatus));
+  const legacyBackground: boolean = !legacyTurn && hasMainTurn && !mainTurnActive &&
+    getOptionalBoolean(m, 'busy') === true && busy;
+  const activity: string = getString(m, 'activity');
+  s.activity = legacyTurn ? 'turn' : (legacyBackground ? 'background' : toSessionActivity(activity));
+  s.activityReported = activity === 'idle' || activity === 'turn' || activity === 'background' ||
+    hasMainTurn || hasBusy || legacyTurn;
+  const pending: string = getString(m, 'pending_interaction', activityStatus);
+  s.pendingInteraction = toPendingInteraction(pending);
+  s.pendingInteractionReported = pending === 'none' || pending === 'approval' || pending === 'question';
   const rawReason: string = getString(m, 'last_turn_outcome') || getString(m, 'last_turn_reason');
   const outcomeStr: string = rawReason === 'cancelled'
     ? 'interrupted'

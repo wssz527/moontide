@@ -600,7 +600,7 @@ export function encodeThinkingConfigPatch(patch: GlobalConfigPatch): ConfigThink
 }
 
 export function encodeGlobalConfigPatch(patch: GlobalConfigPatch, existingSecondaryModelsRawJson?: string,
-  includeSecondaryModels: boolean = true): string {
+  includeSecondaryModels: boolean = true, secondaryDefaultKey: 'defaultModel' | 'default_model' = 'default_model'): string {
   const out: JsonMap = {};
   if (patch.providersRawJson !== undefined) {
     out['providers'] = parseJsonRaw(patch.providersRawJson);
@@ -686,7 +686,8 @@ export function encodeGlobalConfigPatch(patch: GlobalConfigPatch, existingSecond
       throw new RemoteApiError({ message: '请从电脑的子代理模型池中选择默认模型。',
         bizCode: RemoteErrorCode.VALIDATION_FAILED, recoverable: false });
     }
-    const secondary: JsonMap = { 'default_model': secondaryDefault };
+    const secondary: JsonMap = {};
+    secondary[secondaryDefaultKey] = secondaryDefault;
     if (includeSecondaryModels) {
       secondary['models'] = pool;
     }
@@ -759,7 +760,7 @@ export function encodeProviderSaveRequest(req: ProviderSaveRequest): string {
   return stringifyJson(out);
 }
 
-export function encodeMcpServerConfig(cfg: McpServerConfig): JsonMap {
+export function encodeMcpServerConfig(cfg: McpServerConfig, legacy: boolean = false): JsonMap {
   const out: JsonMap = { 'transport': cfg.transport };
   if (cfg.enabled !== undefined) {
     out['enabled'] = cfg.enabled;
@@ -768,16 +769,16 @@ export function encodeMcpServerConfig(cfg: McpServerConfig): JsonMap {
     out['deferred'] = cfg.deferred;
   }
   if (cfg.startupTimeoutMs !== undefined) {
-    out['startup_timeout_ms'] = cfg.startupTimeoutMs;
+    out[legacy ? 'startupTimeoutMs' : 'startup_timeout_ms'] = cfg.startupTimeoutMs;
   }
   if (cfg.toolTimeoutMs !== undefined) {
-    out['tool_timeout_ms'] = cfg.toolTimeoutMs;
+    out[legacy ? 'toolTimeoutMs' : 'tool_timeout_ms'] = cfg.toolTimeoutMs;
   }
   if (cfg.enabledTools !== undefined) {
-    out['enabled_tools'] = cfg.enabledTools;
+    out[legacy ? 'enabledTools' : 'enabled_tools'] = cfg.enabledTools;
   }
   if (cfg.disabledTools !== undefined) {
-    out['disabled_tools'] = cfg.disabledTools;
+    out[legacy ? 'disabledTools' : 'disabled_tools'] = cfg.disabledTools;
   }
   if (cfg.transport === 'stdio') {
     out['command'] = cfg.command;
@@ -793,7 +794,10 @@ export function encodeMcpServerConfig(cfg: McpServerConfig): JsonMap {
     if (cfg.executor !== undefined) {
       out['executor'] = cfg.executor;
     }
-    if (cfg.environmentId !== undefined) {
+    if (legacy && cfg.runtimeId !== undefined) {
+      out['runtime_id'] = cfg.runtimeId;
+    }
+    if (!legacy && cfg.environmentId !== undefined) {
       out['environment_id'] = cfg.environmentId;
     }
   } else {
@@ -805,14 +809,17 @@ export function encodeMcpServerConfig(cfg: McpServerConfig): JsonMap {
       out['auth'] = cfg.auth;
     }
     if (cfg.bearerTokenEnvVar !== undefined) {
-      out['bearer_token_env_var'] = cfg.bearerTokenEnvVar;
+      out[legacy ? 'bearerTokenEnvVar' : 'bearer_token_env_var'] = cfg.bearerTokenEnvVar;
     }
   }
   return out;
 }
 
-export function encodeMcpServerLocator(locator: McpServerLocator): JsonMap {
+export function encodeMcpServerLocator(locator: McpServerLocator, legacy: boolean = false): JsonMap {
   if (locator.source === 'plugin') {
+    if (legacy) {
+      return { 'source': 'plugin', 'pluginId': locator.pluginId, 'serverName': locator.serverName };
+    }
     return {
       'source': 'plugin',
       'plugin_id': locator.pluginId,

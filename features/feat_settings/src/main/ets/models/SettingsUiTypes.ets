@@ -436,7 +436,10 @@ export function cloneMcpConfigWithEnabled(config: McpServerConfig, enabled: bool
     const stdio: McpStdioServerConfig = {
       transport: 'stdio',
       command: config.command,
-      enabled: enabled
+      enabled: enabled,
+      enabledTools: config.enabledTools,
+      disabledTools: config.disabledTools,
+      envKeys: config.envKeys
     };
     if (config.args !== undefined) {
       stdio.args = config.args;
@@ -453,6 +456,9 @@ export function cloneMcpConfigWithEnabled(config: McpServerConfig, enabled: bool
     if (config.environmentId !== undefined) {
       stdio.environmentId = config.environmentId;
     }
+    if (config.runtimeId !== undefined) {
+      stdio.runtimeId = config.runtimeId;
+    }
     if (config.deferred !== undefined) {
       stdio.deferred = config.deferred;
     }
@@ -467,7 +473,10 @@ export function cloneMcpConfigWithEnabled(config: McpServerConfig, enabled: bool
   const remote: McpRemoteServerConfig = {
     transport: config.transport,
     url: config.url,
-    enabled: enabled
+    enabled: enabled,
+    enabledTools: config.enabledTools,
+    disabledTools: config.disabledTools,
+    headerKeys: config.headerKeys
   };
   if (config.headers !== undefined) {
     remote.headers = config.headers;

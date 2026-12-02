@@ -11,7 +11,10 @@ const ts = sdkHome
 const chat = path.join(__dirname, '../src/main/ets');
 const networkModels = path.resolve(__dirname, '../../../commons/core_network/src/main/ets/models');
 const cache = new Map();
-const platform = new Map([['@kit.ArkTS', { JSON, util: { generateRandomUUID: randomUUID } }]]);
+const platform = new Map([
+  ['@kit.ArkTS', { JSON, util: { generateRandomUUID: randomUUID } }],
+  ['@kit.PerformanceAnalysisKit', { hilog: { info() {}, warn() {}, error() {}, debug() {} } }]
+]);
 
 function loadEts(file) {
   if (cache.has(file)) {
@@ -345,11 +348,12 @@ function controllerFixture(t, uid) {
       return true;
     },
     listAgentTurns: async (_session, _agent, before) =>
-      listTurnsOverride ? await listTurnsOverride(before) : { turns: history, hasMore: historyMore },
+      listTurnsOverride ? await listTurnsOverride(before, _session) : { turns: history, hasMore: historyMore },
     listPendingInteractions: async () => await pendingInteractions,
     listSessionTasks: async () => [],
     getAgentRuntimeSnapshot: async () => runtime,
-    listPrompts: async () => listPromptsOverride ? await listPromptsOverride() : { active: remoteActive, queued: remote },
+    listPrompts: async (session) => listPromptsOverride ? await listPromptsOverride(session) :
+      { active: remoteActive, queued: remote },
     undoTurn: async () => {
       if (undoResult instanceof Error) throw undoResult;
       history = history.filter((turn) => !undoResult.includes(turn.turnId));
@@ -418,7 +422,8 @@ function controllerFixture(t, uid) {
     setUndoResult: (result) => { undoResult = result; },
     setSubmitResult: (next) => { submitResult = next; },
     setSteerResult: (next) => { steerResult = next; },
-    setRemoteSteer: (next) => { remoteSteer = next; } };
+    setRemoteSteer: (next) => { remoteSteer = next; },
+    listeners };
 }
 
 function nextTimer() {
@@ -694,6 +699,25 @@ test('reconnect reconciles an authoritative history and pending interactions wit
   assert.deepEqual(subscriptions, [[sessionId, 'ssh-a']]);
   await controller.attach('');
   assert.deepEqual(releases, [[sessionId, 'ssh-a']]);
+});
+
+test('notification refresh accepts a shorter authoritative final text without item.ended', async (t) => {
+  const { controller, sessionId, setHistory } = controllerFixture(t, 'notification-short-final');
+  const streamed = item('a9', 'assistant_message', 'M18 streaming segment', {
+    status: 'running', textPresent: true, createdAt: '2026-12-02T00:00:01Z'
+  });
+  setHistory([turn(9, [opener('u9', '更新通知正文'), streamed], { status: 'running', outcome: undefined })]);
+  await controller.attach(sessionId);
+  const latest = item('a9', 'assistant_message', '1.0.6 通知回跳最新正文', {
+    status: 'ended', outcome: 'completed', textPresent: true, createdAt: '2026-12-02T00:00:02Z'
+  });
+  setHistory([turn(9, [opener('u9', '更新通知正文'), latest], { status: 'ended', outcome: 'completed' })]);
+  await controller.refreshInPlace();
+  await nextTimer();
+  assert.equal(controller.rows.find((row) => row.itemId === 'a9').text, '1.0.6 通知回跳最新正文');
+  latest.text = '';
+  await controller.refreshInPlace();
+  assert.equal(controller.rows.find((row) => row.itemId === 'a9').text, '');
 });
 
 test('latest snapshots preserve paged history and a turn that starts during REST, then accept an empty session', async (t) => {
@@ -986,13 +1010,17 @@ test('plan approvals can read valid options even before the corresponding tool r
   assert.deepEqual(planReviewApprovalOptions('invalid JSON'), []);
 });
 
-test('attaching to an already-running session enqueues local drafts and auto-flushes on runtime idle', async (t) => {
-  const { controller, sessionId, calls, agent } = controllerFixture(t, 'unbound-busy');
+test('runtime idle without a terminal outcome holds drafts, then an explicit normal outcome releases them', async (t) => {
+  const { controller, sessionId, calls, agent, end, setHistory } = controllerFixture(t, 'unbound-busy');
   await controller.attach(sessionId);
   agent('running');
   assert.equal(controller.enqueueIfBusy(draft('queued-without-turn'), sessionId, false), true);
-  assert.equal(controller.queueStripItems().length, 1);
   agent('idle');
+  await nextTimer();
+  assert.deepEqual(calls, []);
+  assert.equal(controller.queueStripItems().length, 1);
+  setHistory([turn(1, [])]);
+  end(1);
   await nextTimer();
   await nextTimer();
   assert.deepEqual(calls, [['submit', 'queued-without-turn', 'ssh-a', sessionId]]);
@@ -1239,6 +1267,9 @@ test('chat stream renders decoded v2.4 task, cron and skill openers and suppress
   const skill = controller.rows.find((row) => row.itemId === '3:prompt');
   assert.deepEqual([skill.originLabel, skill.text, skill.skillNames], ['技能 · review', '请检查本次改动', ['review']]);
   assert.equal(controller.rows.some((row) => row.itemId === '4:prompt' || row.itemId === '5:prompt'), false);
+  send(6, '<notification category="progress" type="progress.update">正在处理</notification>');
+  const progress = controller.rows.find((row) => row.itemId === '6:prompt');
+  assert.deepEqual([progress.kind, progress.noticeTitle, progress.displayText], ['notification', '进度更新', '正在处理']);
 });
 
 test('row fallback handles undecoded notification and keeps attachment-only injection rows empty', () => {
@@ -1310,15 +1341,23 @@ test('session snapshots and scroll positions share a 20-session LRU and isolate 
     hasMoreHistory: false, historyReconcileRevision: 3, cachedAtMs: Date.now()
   };
   for (let i = 0; i < 20; i++) cache.set('target-a', `session-${i}`, snapshot);
-  cache.saveScrollState('target-a', 'session-0', { atBottom: false, visibleStartIndex: 8, unseenNewContent: true });
-  cache.saveScrollState('target-a', 'session-1', { atBottom: true, visibleStartIndex: 2, unseenNewContent: false });
+  const scroll = { atBottom: false, visibleStartIndex: 8, unseenNewContent: true,
+    anchorRowKey: 'row-8', anchorOffsetRatio: -3, savedAtMs: 10 };
+  cache.saveScrollState('target-a', 'session-0', scroll);
+  scroll.anchorRowKey = 'changed';
+  cache.saveScrollState('target-a', 'session-1', { atBottom: true, visibleStartIndex: 2, unseenNewContent: false,
+    anchorRowKey: 'row-2', anchorOffsetRatio: Infinity, savedAtMs: 0 });
+  const normalized = cache.getScrollState('target-a', 'session-1');
+  assert.equal(normalized.anchorOffsetRatio, 0);
+  assert.ok(normalized.savedAtMs > 0);
   assert.equal(cache.get('target-a', 'session-0'), snapshot);
   for (let i = 2; i < 20; i++) assert.equal(cache.get('target-a', `session-${i}`), snapshot);
   cache.set('target-b', 'session-0', snapshot);
   assert.equal(cache.get('target-a', 'session-1'), undefined);
   assert.equal(cache.getScrollState('target-a', 'session-1'), undefined);
   const state = cache.getScrollState('target-a', 'session-0');
-  assert.deepEqual(state, { atBottom: false, visibleStartIndex: 8, unseenNewContent: true });
+  assert.deepEqual(state, { atBottom: false, visibleStartIndex: 8, unseenNewContent: true,
+    anchorRowKey: 'row-8', anchorOffsetRatio: -2, savedAtMs: 10 });
   state.visibleStartIndex = 99;
   assert.equal(cache.getScrollState('target-a', 'session-0').visibleStartIndex, 8);
   assert.equal(cache.getScrollState('target-b', 'session-0'), undefined);
@@ -1439,6 +1478,10 @@ test('warm switch hydrates rows and scroll synchronously and UI consumer churn k
   const original = controller.rows[0];
   const originalRevision = controller.historyReconcileRevision;
   controller.saveUiScrollState(false, 6, true);
+  const originalScroll = controller.readSavedUiScrollState();
+  assert.deepEqual(originalScroll, { atBottom: false, visibleStartIndex: 6, unseenNewContent: true,
+    anchorRowKey: '', anchorOffsetRatio: 0, savedAtMs: originalScroll.savedAtMs });
+  assert.ok(originalScroll.savedAtMs > 0);
   setHistory([]);
   setInteractions([]);
   await controller.attach('other');
@@ -1454,7 +1497,7 @@ test('warm switch hydrates rows and scroll synchronously and UI consumer churn k
   assert.equal(controller.hasMoreHistory, true);
   assert.equal(controller.loadState, 'ready');
   assert.equal(controller.isRefreshing, true);
-  assert.deepEqual(controller.readUiScrollState(), { atBottom: false, visibleStartIndex: 6, unseenNewContent: true });
+  assert.deepEqual(controller.readUiScrollState(), originalScroll);
   const revision = controller.attachmentRevision;
   controller.releaseUiConsumer();
   await nextTimer();
@@ -1480,7 +1523,8 @@ test('warm switch hydrates rows and scroll synchronously and UI consumer churn k
   assert.equal(controller.loadState, 'loading');
   assert.deepEqual(controller.rows, []);
   assert.equal(drafts.get('old-account/session'), undefined);
-  assert.deepEqual(controller.readUiScrollState(), { atBottom: true, visibleStartIndex: 0, unseenNewContent: false });
+  assert.deepEqual(controller.readUiScrollState(), { atBottom: true, visibleStartIndex: 0, unseenNewContent: false,
+    anchorRowKey: '', anchorOffsetRatio: 0, savedAtMs: 0 });
   await newAccount;
   assert.deepEqual(controller.rows, []);
 });
@@ -1542,24 +1586,43 @@ test('composer draft owner handoff preserves live edits when foldable shell moun
   assert.equal(store.get(key)?.draftText, 'FOLD_KEEP_DRAFT_999_PLUS');
 });
 
-test('active UI consumer token prevents an outgoing ChatStagePanel from overwriting scroll state on shell swap', async (t) => {
+test('the outgoing shell can leave a final anchor for the same session after the incoming shell claims ownership', async (t) => {
   const { controller, sessionId, setHistory } = controllerFixture(t, 'fold-scroll-handoff');
   setHistory([turn(1, [opener('m1', '内容')])]);
   const unfoldedConsumer = controller.acquireUiConsumer();
   await controller.attach(sessionId);
+  assert.equal(controller.readSavedUiScrollState(), undefined);
   assert.equal(controller.isActiveUiConsumer(unfoldedConsumer), true);
-  controller.saveUiScrollState(false, 5, true);
+  controller.saveUiScrollState(false, 3, true, 'previous-row', 0.25, sessionId);
 
   const foldedConsumer = controller.acquireUiConsumer();
   assert.equal(controller.isActiveUiConsumer(foldedConsumer), true);
   assert.equal(controller.isActiveUiConsumer(unfoldedConsumer), false);
-  assert.deepEqual(controller.readUiScrollState(), { atBottom: false, visibleStartIndex: 5, unseenNewContent: true });
-
-  // Outgoing stage releases after incoming stage already claimed active ownership.
+  controller.saveUiScrollState(false, 5, true, 'anchor-row', -0.75, sessionId);
   controller.releaseUiConsumer(unfoldedConsumer);
   assert.equal(controller.isActiveUiConsumer(foldedConsumer), true);
+  const saved = controller.readSavedUiScrollState(sessionId);
+  assert.deepEqual(saved, { atBottom: false, visibleStartIndex: 5, unseenNewContent: true,
+    anchorRowKey: 'anchor-row', anchorOffsetRatio: -0.75, savedAtMs: saved.savedAtMs });
+  assert.ok(saved.savedAtMs > 0);
   controller.releaseUiConsumer(foldedConsumer);
   assert.equal(controller.isActiveUiConsumer(foldedConsumer), false);
+});
+
+test('scroll writes from a panel bound to a previous session leave both sessions intact', async (t) => {
+  const { controller, sessionId, focus } = controllerFixture(t, 'scroll-old-session');
+  await controller.attach(sessionId);
+  controller.saveUiScrollState(false, 2, true, 'old-anchor', 0.25, sessionId);
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  await controller.attach('other');
+  controller.saveUiScrollState(false, 8, false, 'late-anchor', 1, sessionId);
+  assert.equal(controller.readSavedUiScrollState(sessionId), undefined);
+  assert.equal(controller.readSavedUiScrollState(), undefined);
+  focus.activeSessionId = sessionId;
+  focus.focusRevision++;
+  await controller.attach(sessionId);
+  assert.equal(controller.readSavedUiScrollState()?.anchorRowKey, 'old-anchor');
 });
 
 
@@ -2230,3 +2293,455 @@ test('dense Mock demo turns use shared readSmartUiDisplayKind with native tool d
   assert.equal(unknownRow.smartUiPayload.kind, 'unknown_display');
   assert.equal(unknownRow.smartUiPayload.title, 'layout_snapshot_v2');
 });
+
+
+test('warm history bridges cached 0–3 and latest 7–16 using the server boundary through concurrent undo', async (t) => {
+  const fixture = controllerFixture(t, 'history-gap');
+  const { controller, sessionId, focus, emit, setHistory, setListTurns } = fixture;
+  const history = Array.from({ length: 18 }, (_value, ordinal) =>
+    turn(ordinal, [opener(`opener-${ordinal}`, `消息 ${ordinal}`)], { turnId: `${ordinal}` }));
+  setHistory(history.slice(0, 4));
+  await controller.attach(sessionId);
+  const original = controller.rows[0];
+  emit({ type: 'turns.removed', turnIds: ['t7'] });
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  setHistory([]);
+  await controller.attach('other');
+
+  focus.activeSessionId = sessionId;
+  focus.focusRevision++;
+  const bridge = deferred();
+  const requested = [];
+  setListTurns((before) => {
+    requested.push(before);
+    return before === undefined ? { turns: history.slice(7, 17), hasMore: true } : bridge.promise;
+  });
+  await controller.attach(sessionId);
+  const refreshing = controller.refreshInPlace();
+  assert.equal(controller.refreshInPlace(), refreshing);
+  await nextTimer();
+  assert.deepEqual(requested, [undefined, 7]);
+  emit({ type: 'turns.removed', turnIds: ['t5'] });
+  emit({ type: 'turn.started', turn: turn(17, [], { turnId: 't17', status: 'running', outcome: undefined }) });
+  emit({ type: 'item.ended', turnId: '17', item: opener('opener-17', '并发新消息') });
+  bridge.resolve({ turns: history.slice(0, 7).map((entry) => ({ ...entry, turnId: `t${entry.turnId}` })), hasMore: false });
+  await refreshing;
+  assert.deepEqual(controller.rows.map((row) => row.ordinal),
+    Array.from({ length: 18 }, (_value, ordinal) => ordinal).filter((ordinal) => ordinal !== 5 && ordinal !== 7));
+  assert.equal(controller.rows[0], original);
+  assert.equal(controller.hasMoreHistory, false);
+  assert.equal(await controller.loadEarlierHistory(), false);
+  assert.deepEqual(requested, [undefined, 7]);
+});
+
+test('a non-advancing bridge can be retried and sparse server ordinals do not imply missing IDs', async (t) => {
+  const { controller, sessionId, setHistory, setListTurns } = controllerFixture(t, 'stalled-bridge');
+  const history = [0, 3, 14, 21, 42].map((ordinal) => turn(ordinal, [opener(`id-${ordinal}`, `${ordinal}`)]));
+  setHistory(history.slice(0, 2));
+  await controller.attach(sessionId);
+  const requested = [];
+  let stalled = true;
+  setListTurns((before) => {
+    requested.push(before);
+    if (before === undefined || stalled) return { turns: history.slice(3), hasMore: true };
+    return before === 21 ? { turns: [history[2]], hasMore: true } : { turns: history.slice(0, 2), hasMore: false };
+  });
+  await controller.refreshInPlace();
+  assert.deepEqual(requested, [undefined, 21]);
+  assert.match(controller.historySyncNotice, /同步失败.*重试/);
+  assert.equal(controller.hasMoreHistory, true);
+  stalled = false;
+  await controller.refreshInPlace();
+  assert.deepEqual(requested, [undefined, 21, undefined, 21, 14]);
+  assert.deepEqual(controller.rows.map((row) => row.ordinal), [0, 3, 14, 21, 42]);
+  assert.equal(controller.historySyncNotice, '');
+  assert.equal(controller.hasMoreHistory, false);
+});
+
+test('a warm attach refresh failure exposes its retry and coalesces concurrent refreshes', async (t) => {
+  const { controller, sessionId, focus, setHistory, setListTurns } = controllerFixture(t, 'warm-refresh-failure');
+  setHistory([turn(0, [opener('cache', '缓存正文')])]);
+  await controller.attach(sessionId);
+  const cached = controller.rows[0];
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  setHistory([]);
+  await controller.attach('other');
+
+  const pending = deferred();
+  let reads = 0;
+  setListTurns(() => { reads++; return pending.promise; });
+  focus.activeSessionId = sessionId;
+  focus.focusRevision++;
+  await controller.attach(sessionId);
+  const first = controller.refreshInPlace();
+  assert.equal(controller.refreshInPlace(), first);
+  assert.equal(reads, 1);
+  pending.reject(new Error('offline'));
+  await first;
+  assert.equal(controller.loadState, 'ready');
+  assert.equal(controller.isRefreshing, false);
+  assert.equal(controller.rows[0], cached);
+  assert.match(controller.historySyncNotice, /同步失败.*重试/);
+  setListTurns(undefined);
+  setHistory([turn(0, [opener('cache', '缓存正文和后续补充')])]);
+  await controller.refreshInPlace();
+  assert.equal(controller.historySyncNotice, '');
+  assert.equal(controller.rows[0], cached);
+  assert.equal(cached.text, '缓存正文和后续补充');
+});
+
+test('item.ended applies short and explicitly empty fields, preserves missing fields, and defeats a stale snapshot', async (t) => {
+  const { controller, sessionId, focus, emit, setHistory, setListTurns } = controllerFixture(t, 'authoritative-item');
+  setHistory([turn(1, [], { turnId: 't1', status: 'running', outcome: undefined })]);
+  await controller.attach(sessionId);
+  const wire = (type, value) => emit(decodeWsServerFrame(JSON.stringify({
+    type, session_id: sessionId, turn_id: '1', item: value
+  })));
+  for (const id of ['short', 'empty', 'missing']) {
+    wire('item.started', { id, type: 'assistant_message', status: 'running', text: '较长的流式正文' });
+    emit({ type: 'item.delta', turnId: '1', itemId: id, field: 'text', delta: '和缓冲后缀' });
+  }
+  wire('item.started', { id: 'tool', type: 'tool_call', name: 'Bash', status: 'running', input_text: '旧输入', output: '旧输出' });
+  emit({ type: 'item.delta', turnId: 't1', itemId: 'tool', field: 'output', delta: '缓冲输出' });
+  wire('item.ended', { id: 'short', type: 'assistant_message', status: 'ended', text: '终稿' });
+  wire('item.ended', { id: 'empty', type: 'assistant_message', status: 'ended', text: '' });
+  wire('item.ended', { id: 'missing', type: 'assistant_message', status: 'ended' });
+  wire('item.ended', { id: 'tool', type: 'tool_call', name: 'Bash', status: 'ended', input_text: '', output: '' });
+  emit({ type: 'item.delta', turnId: '1', itemId: 'short', field: 'text', delta: '过期增量' });
+  emit({ type: 'item.updated', turnId: '1', itemId: 'tool', set: { inputText: '迟到', output: '迟到' } });
+
+  const stale = () => [turn(1, ['short', 'empty', 'missing'].map((id) =>
+    item(id, 'assistant_message', '已经作废的旧服务器快照')), { turnId: '1' })];
+  setListTurns((_before, id) => ({ turns: id === sessionId ? stale() : [], hasMore: false }));
+  await controller.refreshInPlace();
+  assert.deepEqual(controller.rows.slice(0, 3).map((row) => row.text), ['终稿', '', '较长的流式正文和缓冲后缀']);
+  const tool = controller.rows.find((row) => row.itemId === 'tool');
+  assert.equal(tool.toolInput, '');
+  assert.equal(tool.combinedOutput, '');
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  await controller.attach('other');
+  focus.activeSessionId = sessionId;
+  focus.focusRevision++;
+  await controller.attach(sessionId);
+  await controller.refreshInPlace();
+  assert.deepEqual(controller.rows.slice(0, 2).map((row) => row.text), ['终稿', '']);
+});
+
+test('a background queue keeps one lease and sends successive heads to its original session exactly once', async (t) => {
+  const { controller, sessionId, focus, calls, start, end, agent, emit, subscriptions, releases, setListTurns } =
+    controllerFixture(t, 'queue-background');
+  setListTurns((_before, id) => ({ turns: id === 'other' ? [turn(8, [opener('other', '其他会话')])] : [], hasMore: false }));
+  await controller.attach(sessionId);
+  start(1);
+  controller.enqueueIfBusy(draft('first'), sessionId, true);
+  controller.enqueueIfBusy(draft('second'), sessionId, true);
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  await controller.attach('other');
+  assert.deepEqual(subscriptions, [[sessionId, 'ssh-a'], ['other', 'ssh-a']]);
+  assert.deepEqual(releases, []);
+  emit({ type: 'turn.ended', turn: turn(1, []) }, 'ssh-other');
+  agent('idle');
+  await nextTimer();
+  assert.deepEqual(calls, []);
+  end(1);
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'first', 'ssh-a', sessionId]]);
+  end(1);
+  await nextTimer();
+  assert.equal(calls.length, 1);
+  start(2);
+  end(2);
+  agent('idle');
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'first', 'ssh-a', sessionId], ['submit', 'second', 'ssh-a', sessionId]]);
+  assert.deepEqual(releases, [[sessionId, 'ssh-a']]);
+  assert.equal(controller.rows[0].text, '其他会话');
+});
+
+test('background history recovers after two turns and retains drafts when the earlier turn failed', async (t) => {
+  for (const outcome of ['completed', 'failed', 'interrupted']) {
+    await t.test(outcome, async (subtest) => {
+      const { controller, sessionId, focus, calls, start, agent, setListTurns } = controllerFixture(subtest, `two-${outcome}`);
+      await controller.attach(sessionId);
+      start(1);
+      controller.enqueueIfBusy(draft('held'), sessionId, true);
+      focus.activeSessionId = 'other';
+      focus.focusRevision++;
+      setListTurns((_before, id) => ({ turns: id === sessionId ? [turn(1, [], { outcome }), turn(2, [])] : [], hasMore: false }));
+      agent('idle');
+      await controller.attach('other');
+      await nextTimer();
+      if (outcome === 'completed') {
+        assert.deepEqual(calls, [['submit', 'held', 'ssh-a', sessionId]]);
+      } else {
+        assert.deepEqual(calls, []);
+        focus.activeSessionId = sessionId;
+        focus.focusRevision++;
+        await controller.attach(sessionId);
+        await controller.refreshInPlace();
+        assert.equal(controller.queueStripItems()[0].id, 'held');
+        assert.equal(await controller.sendLocalQueued('held'), true);
+      }
+    });
+  }
+});
+
+test('background dispatch rejects a pending queue confirmation after switching account, device, or SSH host', async (t) => {
+  for (const dimension of ['accountId', 'activeDeviceId', 'activeHostId']) {
+    await t.test(dimension, async (subtest) => {
+      const fixture = controllerFixture(subtest, `background-target-${dimension}`);
+      const { controller, sessionId, focus, calls, start, end, agent, setListPrompts } = fixture;
+      await controller.attach(sessionId);
+      start(1);
+      controller.enqueueIfBusy(draft('hold'), sessionId, true);
+      focus.activeSessionId = 'other';
+      focus.focusRevision++;
+      await controller.attach('other');
+      const waiting = deferred();
+      const reading = deferred();
+      setListPrompts((id) => {
+        if (id !== sessionId) return { queued: [] };
+        reading.resolve();
+        return waiting.promise;
+      });
+      end(1);
+      agent('idle');
+      await reading.promise;
+      focus[dimension] = `different-${dimension}`;
+      focus.focusRevision++;
+      focus.sourceRevision++;
+      await controller.attach('other');
+      waiting.resolve({ queued: [] });
+      await nextTimer();
+      assert.deepEqual(calls, []);
+    });
+  }
+});
+
+
+test('a newer ended turn without an outcome revokes the previous normal completion until confirmed', async (t) => {
+  const { controller, sessionId, calls, start, end, agent, setHistory } = controllerFixture(t, 'unknown-next');
+  await controller.attach(sessionId);
+  start(1);
+  controller.enqueueIfBusy(draft('held'), sessionId, true);
+  end(1);
+  end(2, { outcome: undefined });
+  setHistory([turn(1, []), turn(2, [], { outcome: undefined })]);
+  agent('idle');
+  await nextTimer();
+  assert.deepEqual(calls, []);
+  end(2);
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'held', 'ssh-a', sessionId]]);
+});
+
+test('returning to a session during background submit transfers the lease and never resends the in-flight head', async (t) => {
+  const { controller, sessionId, focus, calls, start, end, agent, setListTurns, setSubmitResult, subscriptions } =
+    controllerFixture(t, 'handoff-in-flight');
+  await controller.attach(sessionId);
+  start(1);
+  controller.enqueueIfBusy(draft('first'), sessionId, true);
+  controller.enqueueIfBusy(draft('second'), sessionId, true);
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  await controller.attach('other');
+  const pending = deferred();
+  setSubmitResult(pending.promise);
+  end(1);
+  agent('idle');
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'first', 'ssh-a', sessionId]]);
+
+  setListTurns((_before, id) => ({ turns: id === sessionId ? [turn(1, [])] : [], hasMore: false }));
+  focus.activeSessionId = sessionId;
+  focus.focusRevision++;
+  await controller.attach(sessionId);
+  await controller.refreshInPlace();
+  assert.deepEqual(subscriptions, [[sessionId, 'ssh-a'], ['other', 'ssh-a']]);
+  assert.equal(await controller.sendLocalQueued('second'), false);
+  start(2);
+  end(2);
+  agent('idle');
+  setSubmitResult(undefined);
+  pending.resolve(prompt('first', 'running'));
+  await nextTimer();
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'first', 'ssh-a', sessionId], ['submit', 'second', 'ssh-a', sessionId]]);
+});
+
+test('latest hasMore=false REST page merges new turns even after a concurrent WS turns frame and never blacklists them', async (t) => {
+  const { controller, sessionId, emit, setHistory, setListTurns } = controllerFixture(t, 'late-latest-page');
+  const firstThree = [1, 2, 3].map((n) => turn(n, [opener(`u${n}`, `问题 ${n}`), item(`a${n}`, 'assistant_message', `回复 ${n}`)]));
+  const allSix = [1, 2, 3, 4, 5, 6].map((n) => turn(n, [
+    opener(`u${n}`, `问题 ${n}`),
+    item(`a${n}`, 'assistant_message', n === 6 ? '1.0.6 通知回跳最新正文' : `回复 ${n}`, { textPresent: true })
+  ]));
+  setHistory(firstThree, false);
+  await controller.attach(sessionId);
+  assert.equal(controller.turns.length, 3);
+
+  const rest = deferred();
+  setListTurns(() => rest.promise);
+  const refresh = controller.refreshInPlace('jump');
+  await nextTimer();
+  // Concurrent WS replay frame delivers only turns 1-3 while REST is in flight.
+  emit({ type: 'turns', turns: firstThree, hasMore: false });
+  rest.resolve({ turns: allSix, hasMore: false });
+  await refresh;
+
+  assert.deepEqual(controller.turns.map((entry) => entry.turnId), ['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5', 'turn-6']);
+  assert.equal(controller.rows.find((row) => row.itemId === 'a6')?.text, '1.0.6 通知回跳最新正文');
+  emit({ type: 'turns', turns: firstThree, hasMore: false });
+  assert.equal(controller.turns.length, 6);
+  assert.equal(controller.rows.find((row) => row.itemId === 'a6')?.text, '1.0.6 通知回跳最新正文');
+  setListTurns(() => ({ turns: allSix, hasMore: false }));
+  await controller.refreshInPlace('jump');
+  assert.deepEqual(controller.turns.map((entry) => entry.turnId), ['turn-1', 'turn-2', 'turn-3', 'turn-4', 'turn-5', 'turn-6']);
+  assert.equal(controller.rows.find((row) => row.itemId === 'a6')?.text, '1.0.6 通知回跳最新正文');
+});
+
+test('cached session snapshot isolates turns/rows arrays and keeps them consistent across re-attach', async (t) => {
+  const { controller, sessionId, focus, emit, setHistory, setListTurns } = controllerFixture(t, 'cache-sync');
+  const initial = [1, 2, 3].map((n) => turn(n, [opener(`u${n}`, `第 ${n} 轮`)]));
+  setHistory(initial, false);
+  await controller.attach(sessionId);
+  assert.equal(controller.rows.length, 3);
+
+  const turnFour = turn(4, [], { status: 'running', outcome: undefined });
+  emit({ type: 'turn.started', turn: turnFour });
+  emit({ type: 'item.started', turnId: turnFour.turnId, item: opener('u4', '第 4 轮') });
+  assert.equal(controller.turns.length, 4);
+
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  await controller.attach('other');
+
+  const pending = deferred();
+  setListTurns(() => pending.promise);
+  focus.activeSessionId = sessionId;
+  focus.focusRevision++;
+  await controller.attach(sessionId);
+  assert.equal(controller.turns.length, 4);
+  assert.equal(controller.rows.length, 4);
+  assert.equal(controller.rows.some((row) => row.itemId === 'u4'), true);
+  pending.resolve({ turns: controller.turns, hasMore: false });
+  await nextTimer();
+});
+
+test('lost WS listener self-heals on refreshInPlace and re-attach so live frames still land in rows', async (t) => {
+  const { controller, sessionId, emit, setHistory, listeners } = controllerFixture(t, 'listener-heal');
+  setHistory([turn(1, [opener('u1', '初始')])], false);
+  await controller.attach(sessionId);
+  assert.equal(listeners.size, 1);
+
+  listeners.clear();
+  assert.equal(listeners.size, 0);
+  await controller.refreshInPlace('jump');
+  assert.equal(listeners.size, 1);
+
+  const turnTwo = turn(2, [], { status: 'running', outcome: undefined });
+  emit({ type: 'turn.started', turn: turnTwo });
+  emit({ type: 'item.ended', turnId: turnTwo.turnId, item: item('a2', 'assistant_message', '自愈后实时帧') });
+  assert.equal(controller.rows.find((row) => row.itemId === 'a2')?.text, '自愈后实时帧');
+
+  listeners.clear();
+  await controller.attach(sessionId);
+  assert.equal(listeners.size, 1);
+});
+
+
+test('an older partial WS prefix adds history without moving the pagination cursor', async (t) => {
+  const { controller, sessionId, emit, setHistory, setListTurns } = controllerFixture(t, 'old-ws-cursor');
+  const history = [2, 3, 4, 5, 6].map(n => turn(n, [opener(`u${n}`, `消息 ${n}`)]));
+  setHistory(history.slice(2), true);
+  await controller.attach(sessionId);
+  emit({ type: 'turns', turns: history.slice(1, 3), hasMore: true });
+  assert.deepEqual(controller.turns.map(entry => entry.ordinal), [3, 4, 5, 6]);
+  assert.equal(controller.hasMoreHistory, true);
+  setListTurns(before => {
+    assert.equal(before, 4);
+    return { turns: history.slice(0, 2), hasMore: false };
+  });
+  assert.equal(await controller.loadEarlierHistory(), true);
+  assert.deepEqual(controller.turns.map(entry => entry.ordinal), [2, 3, 4, 5, 6]);
+});
+
+test('past and current WS snapshots cannot revive an explicitly undone turn', async (t) => {
+  const { controller, sessionId, emit, setHistory } = controllerFixture(t, 'ws-undo');
+  const history = [1, 2, 3, 4].map(n => turn(n, [opener(`u${n}`, `消息 ${n}`)], { turnId: String(n) }));
+  setHistory(history.slice(0, 3));
+  await controller.attach(sessionId);
+  emit({ type: 'turns.removed', turnIds: ['t2'] });
+  for (const turns of [history.slice(0, 2), history]) {
+    emit({ type: 'turns', turns, hasMore: false });
+    assert.equal(controller.rows.some(row => row.itemId === 'u2'), false);
+  }
+  setHistory(history);
+  await controller.refreshInPlace();
+  assert.deepEqual(controller.turns.map(entry => entry.ordinal), [1, 3, 4]);
+});
+
+test('a stale WS prefix does not supersede an in-flight authoritative REST shrink', async (t) => {
+  const { controller, sessionId, emit, setHistory, setListTurns } = controllerFixture(t, 'rest-shrink');
+  const history = [1, 2, 3].map(n => turn(n, [opener(`u${n}`, `消息 ${n}`)]));
+  setHistory(history);
+  await controller.attach(sessionId);
+  const rest = deferred();
+  setListTurns(() => rest.promise);
+  const refreshing = controller.refreshInPlace();
+  emit({ type: 'turns', turns: history.slice(0, 2), hasMore: false });
+  assert.equal(controller.turns.length, 3);
+  rest.resolve({ turns: history.slice(0, 2), hasMore: false });
+  await refreshing;
+  assert.deepEqual(controller.turns.map(entry => entry.ordinal), [1, 2]);
+});
+
+for (const scenario of ['recovers', 'keeps failing', 'attachment changes']) {
+  test(`history bridge retries after 300ms only for a current attachment when it ${scenario}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, sessionId, focus, setHistory, setListTurns } = controllerFixture(t, `bridge-${scenario}`);
+    const history = [0, 1, 2].map(n => turn(n, [opener(`u${n}`, `消息 ${n}`)]));
+    setHistory(history.slice(0, 1));
+    await controller.attach(sessionId);
+    const requested = [];
+    let bridgeReads = 0;
+    setListTurns((before, id) => {
+      requested.push([id, before]);
+      if (id !== sessionId) return { turns: [], hasMore: false };
+      if (before === undefined) return { turns: history.slice(2), hasMore: true };
+      bridgeReads++;
+      return bridgeReads > 1 && scenario === 'recovers'
+        ? { turns: history.slice(0, 2), hasMore: false }
+        : { turns: [], hasMore: true };
+    });
+    await controller.refreshInPlace();
+    assert.match(controller.historySyncNotice, /同步失败.*重试/);
+    if (scenario === 'attachment changes') {
+      focus.activeSessionId = 'other';
+      focus.focusRevision++;
+      await controller.attach('other');
+    }
+    const originalReads = () => requested.filter(([id]) => id === sessionId).map(([, cursor]) => cursor);
+    t.mock.timers.tick(299);
+    assert.deepEqual(originalReads(), [undefined, 2]);
+    t.mock.timers.tick(1);
+    if (scenario !== 'attachment changes') {
+      assert.deepEqual(originalReads(), [undefined, 2, undefined]);
+      await controller.refreshInPlace();
+    }
+    const expected = scenario === 'attachment changes' ? [undefined, 2] : [undefined, 2, undefined, 2];
+    assert.deepEqual(originalReads(), expected);
+    t.mock.timers.tick(900);
+    assert.deepEqual(originalReads(), expected);
+    if (scenario === 'keeps failing') {
+      assert.match(controller.historySyncNotice, /同步失败.*重试/);
+    } else {
+      assert.equal(controller.historySyncNotice, '');
+      assert.deepEqual(controller.turns.map(entry => entry.ordinal), scenario === 'recovers' ? [0, 1, 2] : []);
+    }
+  });
+}

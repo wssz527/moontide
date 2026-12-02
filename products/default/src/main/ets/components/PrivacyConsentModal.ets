@@ -1,5 +1,16 @@
-import { BreakpointState, getBreakpointState, getKimiPalette, KimiColorPalette, KimiRadiusScale } from '@kimi/core_design';
 import {
+  BreakpointState,
+  getBreakpointState,
+  getKimiPalette,
+  KimiColorPalette,
+  KimiRadiusScale,
+  scaleChromeFontSize,
+  scaleFontSize,
+  scaleLineHeight
+} from '@kimi/core_design';
+import {
+  AppPreferencesStore,
+  getAppPreferencesStore,
   LegalDocumentKind,
   LegalSection,
   PRIVACY_POLICY_SECTIONS,
@@ -12,6 +23,7 @@ import { privacyConsentBridge } from '../services/PrivacyConsentBridge';
 export struct PrivacyConsentModal {
   @Param isDark: boolean = false;
   @Local private bp: BreakpointState = getBreakpointState();
+  @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
   @Local private document?: LegalDocumentKind = undefined;
   @Local private agreeing: boolean = false;
   @Local private errorText: string = '';
@@ -56,7 +68,8 @@ export struct PrivacyConsentModal {
   private consentSummary(): void {
     Text('用户协议与隐私政策')
       .width('100%')
-      .fontSize(this.compact() ? 19 : 22)
+      .fontSize(scaleFontSize(this.compact() ? 19 : 22, this.prefs.appFontScale))
+      .lineHeight(scaleLineHeight(this.compact() ? 25 : 29, this.prefs.appFontScale))
       .fontWeight(FontWeight.Bold)
       .fontColor(this.palette().textPrimary)
       .accessibilityGroup(true)
@@ -65,8 +78,8 @@ export struct PrivacyConsentModal {
       Column({ space: 8 }) {
         Text('欢迎使用月引。请在继续前阅读用户协议和隐私政策。')
           .width('100%')
-          .fontSize(14)
-          .lineHeight(21)
+          .fontSize(scaleFontSize(14, this.prefs.appFontScale))
+          .lineHeight(scaleLineHeight(21, this.prefs.appFontScale))
           .fontColor(this.palette().textPrimary)
         ForEach(PRIVACY_SUMMARY_POINTS, (point: string) => {
           Row({ space: 7 }) {
@@ -79,8 +92,8 @@ export struct PrivacyConsentModal {
               .accessibilityLevel('no')
             Text(point)
               .layoutWeight(1)
-              .fontSize(13)
-              .lineHeight(20)
+              .fontSize(scaleFontSize(13, this.prefs.appFontScale))
+              .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
               .fontColor(this.palette().textSecondary)
           }
           .alignItems(VerticalAlign.Top)
@@ -89,7 +102,8 @@ export struct PrivacyConsentModal {
         if (this.errorText.length > 0) {
           Text(this.errorText)
             .width('100%')
-            .fontSize(13)
+            .fontSize(scaleFontSize(13, this.prefs.appFontScale))
+            .lineHeight(scaleLineHeight(19, this.prefs.appFontScale))
             .fontColor(this.palette().textPrimary)
         }
       }
@@ -101,14 +115,18 @@ export struct PrivacyConsentModal {
     .align(Alignment.TopStart)
     .scrollBar(BarState.Auto)
 
-    Row({ space: 2 }) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
       Text('阅读完整')
-        .fontSize(13)
+        .fontSize(scaleFontSize(13, this.prefs.appFontScale))
+        .lineHeight(scaleLineHeight(19, this.prefs.appFontScale))
         .fontColor(this.palette().textSecondary)
+        .margin({ right: 2 })
       this.documentButton('《用户协议》', 'user_agreement')
       Text('与')
-        .fontSize(13)
+        .fontSize(scaleFontSize(13, this.prefs.appFontScale))
+        .lineHeight(scaleLineHeight(19, this.prefs.appFontScale))
         .fontColor(this.palette().textSecondary)
+        .margin({ left: 2, right: 2 })
       this.documentButton('《隐私政策》', 'privacy_policy')
     }
     .width('100%')
@@ -123,12 +141,12 @@ export struct PrivacyConsentModal {
   @Builder
   private documentButton(label: string, kind: LegalDocumentKind): void {
     Button(label, { type: ButtonType.Normal })
-      .fontSize(13)
+      .fontSize(scaleChromeFontSize(13, this.prefs.appFontScale))
       .fontWeight(FontWeight.Medium)
       .fontColor(this.palette().accentLink)
       .backgroundColor(Color.Transparent)
       .padding({ left: 0, right: 0 })
-      .height(36)
+      .constraintSize({ minHeight: 36 })
       .enabled(!this.agreeing)
       .onClick((): void => {
         this.document = kind;
@@ -139,8 +157,8 @@ export struct PrivacyConsentModal {
   private consentButton(label: string, primary: boolean): void {
     Button(label, { type: ButtonType.Capsule })
       .layoutWeight(1)
-      .height(44)
-      .fontSize(14)
+      .constraintSize({ minHeight: 44 })
+      .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
       .fontWeight(FontWeight.Medium)
       .fontColor(primary ? this.palette().primaryOnBrand : this.palette().textPrimary)
       .backgroundColor(primary ? this.palette().primaryBrand : this.palette().surfaceSubtle)
@@ -157,34 +175,44 @@ export struct PrivacyConsentModal {
 
   @Builder
   private documentContent(title: string, sections: LegalSection[]): void {
-    Button('← 返回', { type: ButtonType.Normal })
-      .height(44)
-      .padding({ left: 0, right: 12 })
-      .backgroundColor(Color.Transparent)
-      .fontColor(this.palette().accentLink)
-      .fontSize(14)
-      .accessibilityText('返回协议摘要')
-      .onClick((): void => {
-        this.document = undefined;
-      })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(14)
+          .fontColor([this.palette().accentLink])
+        Text('返回')
+          .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
+          .fontColor(this.palette().accentLink)
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 0, right: 12 })
+    .backgroundColor(Color.Transparent)
+    .accessibilityText('返回协议摘要')
+    .onClick((): void => {
+      this.document = undefined;
+    })
     Scroll() {
       Column({ space: 14 }) {
         Text(title)
           .width('100%')
-          .fontSize(this.compact() ? 19 : 22)
+          .fontSize(scaleFontSize(this.compact() ? 19 : 22, this.prefs.appFontScale))
+          .lineHeight(scaleLineHeight(this.compact() ? 25 : 29, this.prefs.appFontScale))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette().textPrimary)
         ForEach(sections, (section: LegalSection) => {
           Column({ space: 5 }) {
             Text(section.title)
               .width('100%')
-              .fontSize(15)
+              .fontSize(scaleFontSize(15, this.prefs.appFontScale))
+              .lineHeight(scaleLineHeight(21, this.prefs.appFontScale))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().textPrimary)
             Text(section.body)
               .width('100%')
-              .fontSize(14)
-              .lineHeight(22)
+              .fontSize(scaleFontSize(14, this.prefs.appFontScale))
+              .lineHeight(scaleLineHeight(22, this.prefs.appFontScale))
               .fontColor(this.palette().textSecondary)
           }
           .alignItems(HorizontalAlign.Start)

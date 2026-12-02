@@ -6,6 +6,8 @@ import { WorkspaceFocusStore } from '@kimi/core_network';
 
 const LIVE_VIEW_ID: number = 14001;
 const LIVE_VIEW_EVENT: string = 'PROGRESS';
+const LIVE_VIEW_CAPSULE_ICON: string = 'live_capsule_icon.png';
+const LIVE_VIEW_CAPSULE_BG: string = '#FF1783FF';
 const STOP_RETRY_DELAYS_MS: number[] = [500, 1500];
 const LIVE_VIEW_NOT_FOUND: number = 1003500009;
 const LIVE_VIEW_ENDED: number = 1003500010;
@@ -157,6 +159,9 @@ export class LiveViewBridge {
 
   private async build(presentation: LiveViewPresentation): Promise<liveViewManager.LiveView> {
     const open: WantAgent = await presentation.open();
+    const safeTitle: string = presentation.title.trim().length > 0 ? presentation.title.trim() : '月引';
+    const safeStatus: string = presentation.status.trim().length > 0 ? presentation.status.trim() : '运行中';
+    const safeDetail: string = presentation.detail.trim().length > 0 ? presentation.detail.trim() : safeStatus;
     const buttons: liveViewManager.ServiceButton[] = [];
     const decisions: notificationManager.NotificationActionButton[] = await presentation.decisionButtons?.() ?? [];
     for (const decision of decisions) {
@@ -165,16 +170,17 @@ export class LiveViewBridge {
     if (buttons.length === 0) {
       buttons.push({ name: '查看', clickAction: open });
     }
-    const layout: liveViewManager.PickupLayout = {
-      layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PICKUP,
-      content: presentation.status,
+    const layout: liveViewManager.LayoutData = {
+      layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_DEFAULT,
       serviceButtons: buttons,
-      isServiceButtonsDisplayed: true
+      isServiceButtonsDisplayed: buttons.length > 0
     };
     const capsule: liveViewManager.TextCapsule = {
       type: liveViewManager.CapsuleType.CAPSULE_TYPE_TEXT,
       status: 1,
-      title: presentation.status
+      icon: LIVE_VIEW_CAPSULE_ICON,
+      backgroundColor: LIVE_VIEW_CAPSULE_BG,
+      title: safeStatus
     };
     const view: liveViewManager.LiveView = {
       id: LIVE_VIEW_ID,
@@ -182,8 +188,8 @@ export class LiveViewBridge {
       isMute: true,
       liveViewData: {
         primary: {
-          title: presentation.title,
-          content: [{ text: presentation.detail }],
+          title: safeTitle,
+          content: [{ text: safeDetail }],
           keepTime: 0,
           clickAction: open,
           extensionData: { clickAction: open },

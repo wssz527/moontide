@@ -207,6 +207,9 @@ export class TurnItemState {
   @Trace createdAt: string = '';
   @Trace debug?: ItemDebugInfo;
   @Trace text: string = '';
+  textPresent: boolean = false;
+  inputTextPresent: boolean = false;
+  outputPresent: boolean = false;
   @Trace promptIds: string[] = [];
   @Trace placement?: UserMessagePlacement;
   @Trace origin?: UserMessageOrigin;

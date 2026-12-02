@@ -432,10 +432,16 @@ export struct ToolCallCard {
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(KimiRadius.PILL)
           .backgroundColor(this.subagentStatusBg(this.findSubagentSummary(ref.agentId)))
-        Text('查看 ›')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().accentLink)
+        Row({ space: 2 }) {
+          Text('查看')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().accentLink)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([this.palette().accentLink])
+        }
+        .alignItems(VerticalAlign.Center)
       }
       .flexShrink(0)
       .alignItems(VerticalAlign.Center)
@@ -502,13 +508,19 @@ export struct ToolCallCard {
                 this.toggleExpanded();
               })
           }
-          Text('任务页 ›')
-            .fontSize(scaleChromeFontSize(10, this.prefs.appFontScale))
-            .fontColor(this.palette().accentLink)
-            .padding({ left: 4, right: 6, top: 2, bottom: 2 })
-            .onClick(() => {
-              this.openTasksWorkspace();
-            })
+          Row({ space: 2 }) {
+            Text('任务页')
+              .fontSize(scaleChromeFontSize(10, this.prefs.appFontScale))
+              .fontColor(this.palette().accentLink)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(10)
+              .fontColor([this.palette().accentLink])
+          }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 4, right: 6, top: 2, bottom: 2 })
+          .onClick(() => {
+            this.openTasksWorkspace();
+          })
           Blank()
         }
         .width('100%')
@@ -553,16 +565,6 @@ export struct ToolCallCard {
     return done;
   }
 
-  private todoGlyph(status: ToolTodoStatus): string {
-    if (status === 'done') {
-      return '✓';
-    }
-    if (status === 'in_progress') {
-      return '●';
-    }
-    return '○';
-  }
-
   private todoStatusText(status: ToolTodoStatus): string {
     if (status === 'done') {
       return '已完成';
@@ -605,14 +607,20 @@ export struct ToolCallCard {
           .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontColor(this.palette().textSecondary)
         Blank()
-        Text('任务页 ›')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().accentLink)
-          .padding({ left: 6, right: 2, top: 2, bottom: 2 })
-          .onClick(() => {
-            this.openTasksWorkspace();
-          })
+        Row({ space: 2 }) {
+          Text('任务页')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().accentLink)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([this.palette().accentLink])
+        }
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 6, right: 2, top: 2, bottom: 2 })
+        .onClick(() => {
+          this.openTasksWorkspace();
+        })
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -630,11 +638,27 @@ export struct ToolCallCard {
       Column({ space: 4 }) {
         ForEach(this.row.todoItems, (entry: ToolTodoEntry) => {
           Row({ space: 6 }) {
-            Text(this.todoGlyph(entry.status))
-              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-              .fontColor(this.todoStatusColor(entry.status))
-              .width(12)
-              .textAlign(TextAlign.Center)
+            if (entry.status === 'done') {
+              SymbolGlyph($r('sys.symbol.checkmark_circle'))
+                .fontSize(12)
+                .fontColor([this.todoStatusColor(entry.status)])
+                .margin({ top: 2 })
+                .flexShrink(0)
+            } else if (entry.status === 'in_progress') {
+              SymbolGlyph($r('sys.symbol.circle_fill'))
+                .fontSize(8)
+                .fontColor([this.todoStatusColor(entry.status)])
+                .margin({ top: 4, left: 2, right: 2 })
+                .flexShrink(0)
+            } else {
+              Row()
+                .width(10)
+                .height(10)
+                .borderRadius(5)
+                .border({ width: 1.5, color: this.todoStatusColor(entry.status) })
+                .margin({ top: 3, left: 1, right: 1 })
+                .flexShrink(0)
+            }
             Text(entry.title)
               .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale, 15))
               .lineHeight(scaleLineHeight(17, this.prefs.appFontScale, 21))
@@ -697,15 +721,21 @@ export struct ToolCallCard {
             .flexShrink(0)
         }
         Blank()
-        Text('任务页 ›')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().accentLink)
-          .padding({ left: 6, right: 2, top: 2, bottom: 2 })
-          .flexShrink(0)
-          .onClick(() => {
-            this.openTasksWorkspace();
-          })
+        Row({ space: 2 }) {
+          Text('任务页')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().accentLink)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(11)
+            .fontColor([this.palette().accentLink])
+        }
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 6, right: 2, top: 2, bottom: 2 })
+        .flexShrink(0)
+        .onClick(() => {
+          this.openTasksWorkspace();
+        })
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)

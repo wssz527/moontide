@@ -112,6 +112,8 @@ export class WorkspaceFocusStore {
   @Trace pendingJumpInteractionId: string = '';
   @Trace pendingJumpHostId: string = '';
   @Trace pendingJumpSeq: number = 0;
+  @Trace pendingJumpRefresh: boolean = false;
+  @Trace notificationSessionLoading: boolean = false;
   @Trace lastScenarioEventSeq: number = 0;
   @Trace lastSessionMutationSeq: number = 0;
   @Trace lastConfigMutationSeq: number = 0;
@@ -188,13 +190,15 @@ export class WorkspaceFocusStore {
     this.hasRunningSession = false;
   }
 
-  requestJumpToSession(sessionId: string, interactionId: string = '', hostId: string = ''): void {
+  requestJumpToSession(sessionId: string, interactionId: string = '', hostId: string = '', refresh: boolean = false): void {
     if (sessionId.length === 0) {
       return;
     }
+    const samePendingTarget: boolean = this.pendingJumpSessionId === sessionId && this.pendingJumpHostId === hostId;
     this.pendingJumpSessionId = sessionId;
     this.pendingJumpInteractionId = interactionId;
     this.pendingJumpHostId = hostId;
+    this.pendingJumpRefresh = samePendingTarget ? (this.pendingJumpRefresh || refresh) : refresh;
     this.pendingJumpSeq += 1;
   }
 
@@ -202,6 +206,7 @@ export class WorkspaceFocusStore {
     this.pendingJumpSessionId = '';
     this.pendingJumpInteractionId = '';
     this.pendingJumpHostId = '';
+    this.pendingJumpRefresh = false;
   }
 
   @Trace remoteFocusRevision: number = 0;

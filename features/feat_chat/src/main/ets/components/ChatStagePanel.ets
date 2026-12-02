@@ -78,6 +78,8 @@ const ANCHOR_RESTORE_DELAY_MS: number = 48;
 const FOLLOW_MIN_INTERVAL_MS: number = 32;
 const FOLLOW_LAYOUT_SETTLE_MS: number = 64;
 const SCROLL_RESTORE_DELAY_MS: number = 36;
+const SCROLL_RESTORE_RETRY_DELAYS_MS: number[] = [36, 120, 300];
+const ANCHOR_RESTORE_SETTLE_GUARD_MS: number = 180;
 const SKELETON_PULSE_INTERVAL_MS: number = 860;
 const MUTATION_REFRESH_COALESCE_MS: number = 240;
 
@@ -186,6 +188,7 @@ struct ChatStageRowView {
         row: this.row,
         isDark: this.isDark,
         focus: this.focus,
+        compactWidth: this.compactWidth,
         sessionId: this.sessionId,
         onOpenRoute: this.onOpenRoute,
         onInteractionEnded: (source: RemoteSourceSnapshot, message: string) => {
@@ -369,7 +372,9 @@ export struct ChatStagePanel {
   // Observable so a header that reads the visible offset during a build pass stays in step with the
   // list; `onScrollIndex` still only writes on a real change, keeping the per-scroll path cheap.
   @Local private visibleStartIndex: number = 0;
+  @Local private dismissedSyncNoticeText: string = '';
   private renderedRevision: number = -1;
+  private boundSessionId: string = '';
 
   private internalScroller: ListScroller = new ListScroller();
   private anchorTimer: number = -1;
@@ -392,6 +397,7 @@ export struct ChatStagePanel {
   private anchorY: number = 0;
   private readingAnchorRowKey: string = '';
   private readingAnchorY: number = 0;
+  private readingAnchorOffsetRatio: number = 0;
   private widthAnchorTimer: number = -1;
   private widthAnchorSettleTimer: number = -1;
   private widthFollowSettleTimer: number = -1;
@@ -410,28 +416,24 @@ export struct ChatStagePanel {
     this.seedHapticInteractions();
     this.uiConsumerId = this.controller.acquireUiConsumer();
     const sessionId: string = this.selectedSessionId();
+    this.boundSessionId = sessionId;
     if (this.controller.isAttachedTo(sessionId)) {
-      const saved: ChatScrollSnapshot = this.controller.readUiScrollState();
-      this.atBottom = saved.atBottom;
-      this.visibleStartIndex = saved.visibleStartIndex;
-      this.unseenNewContent = saved.unseenNewContent;
-      this.renderedRevision = this.controller.attachmentRevision;
+      this.renderedRevision = -1;
       this.lastStreamTick = this.controller.streamTick;
       this.lastTailKey = this.controller.rows.length > 0
         ? this.controller.rows[this.controller.rows.length - 1].rowKey
         : '';
-      this.scheduleScrollRestore(saved);
+      this.armScrollRestoreFromCache(sessionId);
     } else {
       this.attachSession();
     }
     this.syncSkeletonPulse();
+    this.onInteractionJumpChanged();
   }
 
   aboutToDisappear(): void {
+    this.persistCurrentScrollStateForUnload();
     this.disposed = true;
-    if (this.controller.isActiveUiConsumer(this.uiConsumerId)) {
-      this.controller.saveUiScrollState(this.atBottom, this.visibleStartIndex, this.unseenNewContent);
-    }
     this.galleryVisible = false;
     this.galleryImages = [];
     this.galleryIndex = 0;
@@ -443,6 +445,97 @@ export struct ChatStagePanel {
     this.stopSkeletonPulse();
     this.controller.releaseUiConsumer(this.uiConsumerId);
     this.uiConsumerId = 0;
+  }
+
+  private clampAnchorOffsetRatio(y: number, height: number): number {
+    if (height <= 0) {
+      return 0;
+    }
+    const ratio: number = y / height;
+    if (ratio < -2) {
+      return -2;
+    }
+    if (ratio > 2) {
+      return 2;
+    }
+    return ratio;
+  }
+
+  private makeDefaultBottomSnapshot(): ChatScrollSnapshot {
+    return {
+      atBottom: true,
+      visibleStartIndex: 0,
+      unseenNewContent: false,
+      anchorRowKey: '',
+      anchorOffsetRatio: 0,
+      savedAtMs: 0
+    };
+  }
+
+  private makeCurrentScrollSnapshot(): ChatScrollSnapshot {
+    return {
+      atBottom: this.atBottom,
+      visibleStartIndex: this.visibleStartIndex,
+      unseenNewContent: this.unseenNewContent,
+      anchorRowKey: this.atBottom ? '' : this.readingAnchorRowKey,
+      anchorOffsetRatio: this.atBottom ? 0 : this.readingAnchorOffsetRatio,
+      savedAtMs: Date.now()
+    };
+  }
+
+  private clearReadingAnchor(): void {
+    this.readingAnchorRowKey = '';
+    this.readingAnchorY = 0;
+    this.readingAnchorOffsetRatio = 0;
+  }
+
+  private persistCurrentScrollStateForUnload(): void {
+    if (this.boundSessionId.length === 0) {
+      return;
+    }
+    if (this.pendingScrollRestore && this.pendingRestoreState !== undefined) {
+      const pending: ChatScrollSnapshot = this.pendingRestoreState;
+      this.controller.saveUiScrollState(
+        pending.atBottom,
+        pending.visibleStartIndex,
+        pending.unseenNewContent,
+        pending.atBottom ? '' : pending.anchorRowKey,
+        pending.atBottom ? 0 : pending.anchorOffsetRatio,
+        this.boundSessionId
+      );
+      return;
+    }
+    if (!this.atBottom && this.controller.rows.length > 0) {
+      this.sampleReadingAnchor(this.visibleStartIndex);
+    }
+    this.controller.saveUiScrollState(
+      this.atBottom,
+      this.visibleStartIndex,
+      this.unseenNewContent,
+      this.atBottom ? '' : this.readingAnchorRowKey,
+      this.atBottom ? 0 : this.readingAnchorOffsetRatio,
+      this.boundSessionId
+    );
+  }
+
+  private armScrollRestoreFromCache(sessionId: string): void {
+    const saved: ChatScrollSnapshot | undefined = this.controller.readSavedUiScrollState(sessionId);
+    if (saved === undefined) {
+      const initial: ChatScrollSnapshot = this.makeDefaultBottomSnapshot();
+      this.atBottom = true;
+      this.visibleStartIndex = 0;
+      this.unseenNewContent = false;
+      this.clearReadingAnchor();
+      this.scheduleScrollRestore(initial, SCROLL_RESTORE_DELAY_MS, 0);
+      return;
+    }
+    this.atBottom = saved.atBottom;
+    this.visibleStartIndex = saved.visibleStartIndex;
+    this.unseenNewContent = saved.unseenNewContent;
+    this.readingAnchorRowKey = saved.atBottom ? '' : saved.anchorRowKey;
+    this.readingAnchorOffsetRatio = saved.atBottom ? 0 : saved.anchorOffsetRatio;
+    this.readingAnchorY = 0;
+    this.scheduleScrollRestore(saved, SCROLL_RESTORE_DELAY_MS, 0);
   }
 
   private seedHapticInteractions(): void {
@@ -506,9 +599,38 @@ export struct ChatStagePanel {
   }
 
   private syncActiveScrollState(): void {
-    if (!this.disposed && this.renderedRevision === this.controller.attachmentRevision &&
-      this.controller.isActiveUiConsumer(this.uiConsumerId)) {
-      this.controller.saveUiScrollState(this.atBottom, this.visibleStartIndex, this.unseenNewContent);
+    if (this.disposed || this.pendingScrollRestore || Date.now() < this.anchorRestoreGuardUntil) {
+      return;
+    }
+    if (this.renderedRevision === this.controller.attachmentRevision &&
+      this.controller.isActiveUiConsumer(this.uiConsumerId) &&
+      this.boundSessionId.length > 0) {
+      this.controller.saveUiScrollState(
+        this.atBottom,
+        this.visibleStartIndex,
+        this.unseenNewContent,
+        this.atBottom ? '' : this.readingAnchorRowKey,
+        this.atBottom ? 0 : this.readingAnchorOffsetRatio,
+        this.boundSessionId
+      );
+    }
+  }
+
+  @Monitor('controller.historySyncNotice')
+  onHistorySyncNoticeChanged(): void {
+    if (this.controller.historySyncNotice.length === 0 ||
+      this.controller.historySyncNotice !== this.dismissedSyncNoticeText) {
+      this.dismissedSyncNoticeText = '';
+    }
+  }
+
+  @Monitor('controller.attachmentRevision')
+  onAttachmentRevisionChanged(): void {
+    if (this.disposed || !this.pendingScrollRestore || this.pendingRestoreState === undefined) {
+      return;
+    }
+    if (this.boundSessionId.length > 0 && this.controller.isAttachedTo(this.boundSessionId)) {
+      this.scheduleScrollRestore(this.pendingRestoreState, SCROLL_RESTORE_DELAY_MS, 0);
     }
   }
 
@@ -517,7 +639,7 @@ export struct ChatStagePanel {
     'focus.activeDeviceId', 'focus.activeHostId', 'focus.remoteFocusRevision')
   onSessionBindingChanged(): void {
     if (!this.disposed && !this.controller.isAttachedTo(this.selectedSessionId())) {
-      this.controller.saveUiScrollState(this.atBottom, this.visibleStartIndex, this.unseenNewContent);
+      this.persistCurrentScrollStateForUnload();
       this.galleryVisible = false;
       this.galleryImages = [];
       this.galleryIndex = 0;
@@ -526,17 +648,22 @@ export struct ChatStagePanel {
     }
   }
 
-  @Monitor('controller.loadState', 'focus.connectionHealth')
+  @Monitor('controller.loadState', 'focus.connectionHealth', 'focus.notificationSessionLoading')
   onStageLoadStateChanged(): void {
     this.syncSkeletonPulse();
+    const sid: string = this.selectedSessionId();
     if (!this.disposed && this.controller.loadState === 'ready' &&
-      this.controller.isAttachedTo(this.selectedSessionId()) &&
+      this.controller.isAttachedTo(sid) &&
       this.renderedRevision !== this.controller.attachmentRevision) {
-      const saved: ChatScrollSnapshot = this.controller.readUiScrollState();
-      this.atBottom = saved.atBottom;
-      this.visibleStartIndex = saved.visibleStartIndex;
-      this.unseenNewContent = saved.unseenNewContent;
-      this.scheduleScrollRestore(saved);
+      this.boundSessionId = sid;
+      if (this.pendingScrollRestore && this.pendingRestoreState !== undefined && !this.pendingRestoreState.atBottom) {
+        this.scheduleScrollRestore(this.pendingRestoreState, SCROLL_RESTORE_DELAY_MS, 0);
+      } else {
+        this.armScrollRestoreFromCache(sid);
+      }
+    }
+    if (!this.disposed && this.controller.loadState === 'ready' && this.focus.pendingJumpSessionId.length > 0) {
+      this.onInteractionJumpChanged();
     }
   }
 
@@ -550,7 +677,8 @@ export struct ChatStagePanel {
     this.lastStreamTick = this.controller.streamTick;
     this.lastTailKey = tailKey;
     if (this.atBottom) {
-      if (changed && this.renderedRevision === this.controller.attachmentRevision) {
+      if (changed && !this.touchActive && !this.pendingScrollRestore &&
+        this.renderedRevision === this.controller.attachmentRevision) {
         this.requestFollowBottom();
       }
       return;
@@ -567,18 +695,20 @@ export struct ChatStagePanel {
     'controller.pendingUnsupportedInteractions.length',
     'controller.localQueue.drafts.length', 'controller.queuedPrompts.length', 'controller.historyReconcileRevision')
   onBottomDockChanged(): void {
-    if (this.atBottom && !this.touchActive) {
+    if (this.atBottom && !this.touchActive && !this.pendingScrollRestore) {
       this.requestFollowBottom();
     }
   }
 
-  @Monitor('focus.pendingJumpSeq', 'controller.interactionSnapshotRevision',
-    'controller.interactionUpdateRevision', 'controller.loadState')
+  @Monitor('focus.pendingJumpSeq', 'focus.activeHostId', 'focus.remoteAccessState',
+    'focus.notificationSessionLoading', 'focus.connectionHealth', 'controller.interactionSnapshotRevision',
+    'controller.interactionUpdateRevision', 'controller.loadState', 'controller.attachmentRevision')
   onInteractionJumpChanged(): void {
     if (this.focusedInteractionId.length > 0 && this.controller.hasEndedInteraction(this.focusedInteractionId)) {
       this.focusedInteractionId = '';
     }
     const interactionId: string = this.focus.pendingJumpInteractionId;
+    const refresh: boolean = this.focus.pendingJumpRefresh;
     if (this.disposed || this.controller.loadState !== 'ready' ||
       this.focus.pendingJumpSessionId !== this.selectedSessionId() ||
       this.focus.pendingJumpHostId !== this.focus.activeHostId ||
@@ -587,12 +717,29 @@ export struct ChatStagePanel {
     }
     if (interactionId.length === 0) {
       this.focus.clearPendingJump();
+      this.clearRestoreTimer();
+      this.anchorRestoreGuardUntil = 0;
+      this.scrollToBottom(false);
+      if (refresh) {
+        const revision: number = this.controller.attachmentRevision;
+        void this.controller.refreshInPlace('jump').then(() => {
+          if (this.isCurrentStage(revision) && !this.touchActive && !this.pendingScrollRestore) {
+            this.atBottom = true;
+            this.unseenNewContent = false;
+            this.clearReadingAnchor();
+            this.requestFollowBottom();
+          }
+        });
+      }
       return;
     }
     if (this.jumpRequestedSeq !== this.focus.pendingJumpSeq) {
       this.jumpRequestedSeq = this.focus.pendingJumpSeq;
       this.jumpSnapshotBaseline = this.controller.interactionSnapshotRevision;
       void this.controller.refreshPendingInteractions();
+      if (refresh) {
+        void this.controller.refreshInPlace('jump');
+      }
     }
     if (this.controller.interactionSnapshotRevision <= this.jumpSnapshotBaseline &&
       !this.controller.hasEndedInteraction(interactionId)) {
@@ -649,7 +796,7 @@ export struct ChatStagePanel {
       const includeHistory: boolean = this.pendingHistoryRefresh;
       this.pendingHistoryRefresh = false;
       if (includeHistory) {
-        void this.controller.refreshInPlace();
+        void this.controller.refreshInPlace('mutation');
       } else {
         this.controller.refreshRuntime();
       }
@@ -682,6 +829,8 @@ export struct ChatStagePanel {
     this.atBottom = true;
     this.unseenNewContent = false;
     this.visibleStartIndex = 0;
+    this.renderedRevision = -1;
+    this.dismissedSyncNoticeText = '';
     this.touchActive = false;
     this.touchScrolledUp = false;
     this.touchScrolledDown = false;
@@ -701,104 +850,155 @@ export struct ChatStagePanel {
     this.clearWidthResizeTimers();
     this.clearRestoreTimer();
     this.discardAnchor();
-    this.readingAnchorRowKey = '';
-    this.readingAnchorY = 0;
+    this.clearReadingAnchor();
     this.observedCompletedTurnSeq = this.controller.lastCompletedTurnSeq;
     this.hapticSeenInteractionIds.clear();
     const targetSessionId: string = this.selectedSessionId();
+    this.boundSessionId = targetSessionId;
     void this.controller.attach(targetSessionId);
     this.seedHapticInteractions();
     if (this.controller.isAttachedTo(targetSessionId) && this.controller.loadState === 'ready') {
-      const saved: ChatScrollSnapshot = this.controller.readUiScrollState();
-      this.atBottom = saved.atBottom;
-      this.visibleStartIndex = saved.visibleStartIndex;
-      this.unseenNewContent = saved.unseenNewContent;
-      this.renderedRevision = this.controller.attachmentRevision;
       this.lastStreamTick = this.controller.streamTick;
       this.lastTailKey = this.controller.rows.length > 0
         ? this.controller.rows[this.controller.rows.length - 1].rowKey
         : '';
-      this.scheduleScrollRestore(saved);
+      this.armScrollRestoreFromCache(targetSessionId);
     } else {
       this.pendingScrollRestore = true;
-      this.pendingRestoreState = { atBottom: true, visibleStartIndex: 0, unseenNewContent: false };
+      this.pendingRestoreState = this.makeDefaultBottomSnapshot();
     }
     this.syncSkeletonPulse();
   }
 
-  private clearRestoreTimer(): void {
+  private cancelRestoreTimerOnly(): void {
     if (this.restoreTimer >= 0) {
       clearTimeout(this.restoreTimer);
       this.restoreTimer = -1;
     }
+  }
+
+  private clearRestoreTimer(): void {
+    this.cancelRestoreTimerOnly();
     this.pendingScrollRestore = false;
     this.pendingRestoreState = undefined;
   }
 
-  private scheduleScrollRestore(saved: ChatScrollSnapshot): void {
-    this.clearRestoreTimer();
+  private scheduleScrollRestore(saved: ChatScrollSnapshot, delayMs: number = SCROLL_RESTORE_DELAY_MS,
+    attempt: number = 0): void {
+    this.cancelRestoreTimerOnly();
     this.pendingScrollRestore = true;
     this.pendingRestoreState = saved;
-    const targetRev: number = this.controller.attachmentRevision;
     this.restoreTimer = setTimeout(() => {
       this.restoreTimer = -1;
-      if (this.disposed || this.controller.attachmentRevision !== targetRev) {
+      if (this.disposed) {
         return;
       }
-      this.applyPendingScrollRestore();
-    }, SCROLL_RESTORE_DELAY_MS);
+      this.applyPendingScrollRestore(attempt);
+    }, delayMs);
   }
 
-  private applyPendingScrollRestore(): void {
-    if (!this.pendingScrollRestore || this.disposed || this.touchActive) {
+  private resolveRestoredListIndex(saved: ChatScrollSnapshot): number {
+    if (this.controller.rows.length === 0) {
+      return 0;
+    }
+    const maxIndex: number = this.controller.rows.length + FIRST_ROW_LIST_INDEX;
+    if (saved.atBottom) {
+      return maxIndex;
+    }
+    if (saved.anchorRowKey.length > 0) {
+      const rowIndex: number = this.controller.indexOfRowKey(saved.anchorRowKey);
+      if (rowIndex >= 0) {
+        return rowIndex + FIRST_ROW_LIST_INDEX;
+      }
+    }
+    if (saved.visibleStartIndex <= 0) {
+      return 0;
+    }
+    return saved.visibleStartIndex > maxIndex ? maxIndex : saved.visibleStartIndex;
+  }
+
+  private applyPendingScrollRestore(attempt: number = 0): void {
+    if (this.disposed || !this.pendingScrollRestore) {
       return;
     }
-    const saved: ChatScrollSnapshot = this.pendingRestoreState ?? {
-      atBottom: this.atBottom,
-      visibleStartIndex: this.visibleStartIndex,
-      unseenNewContent: this.unseenNewContent
-    };
-    this.pendingScrollRestore = false;
-    this.pendingRestoreState = undefined;
-    if (this.restoreTimer >= 0) {
-      clearTimeout(this.restoreTimer);
-      this.restoreTimer = -1;
+    if (this.touchActive) {
+      this.clearRestoreTimer();
+      this.renderedRevision = this.controller.attachmentRevision;
+      return;
     }
-    this.renderedRevision = this.controller.attachmentRevision;
+    const saved: ChatScrollSnapshot = this.pendingRestoreState ?? this.makeCurrentScrollSnapshot();
     if (saved.atBottom) {
+      this.clearRestoreTimer();
+      this.renderedRevision = this.controller.attachmentRevision;
       this.atBottom = true;
       this.unseenNewContent = false;
+      this.clearReadingAnchor();
       this.pinToBottom(true);
       return;
     }
     if (this.controller.rows.length === 0) {
+      if (attempt < SCROLL_RESTORE_RETRY_DELAYS_MS.length) {
+        this.scheduleScrollRestore(saved, SCROLL_RESTORE_RETRY_DELAYS_MS[attempt], attempt + 1);
+      } else {
+        this.clearRestoreTimer();
+        this.atBottom = false;
+        this.renderedRevision = this.controller.attachmentRevision;
+      }
       return;
     }
-    const maxIndex: number = this.controller.rows.length + FIRST_ROW_LIST_INDEX;
-    const clamped: number = saved.visibleStartIndex < 0
-      ? 0
-      : (saved.visibleStartIndex > maxIndex ? maxIndex : saved.visibleStartIndex);
-    this.anchorRestoreGuardUntil = Date.now() + 600;
+    const rowIndex: number = saved.anchorRowKey.length > 0
+      ? this.controller.indexOfRowKey(saved.anchorRowKey)
+      : -1;
+    const targetListIndex: number = this.resolveRestoredListIndex(saved);
+    const scroller: ListScroller = this.activeScroller();
+    let rectHeight: number = 0;
     try {
-      this.activeScroller().scrollToIndex(clamped, false, ScrollAlign.START);
+      scroller.scrollToIndex(targetListIndex, false, ScrollAlign.START);
+      const nextRect: RectResult = scroller.getItemRect(targetListIndex);
+      rectHeight = nextRect.height;
     } catch (_err) {
+      rectHeight = 0;
     }
+    if (rectHeight <= 0) {
+      if (attempt < SCROLL_RESTORE_RETRY_DELAYS_MS.length) {
+        this.scheduleScrollRestore(saved, SCROLL_RESTORE_RETRY_DELAYS_MS[attempt], attempt + 1);
+      } else {
+        this.clearRestoreTimer();
+        this.atBottom = false;
+        this.renderedRevision = this.controller.attachmentRevision;
+      }
+      return;
+    }
+    if (Math.abs(saved.anchorOffsetRatio) > 0.001) {
+      try {
+        scroller.scrollBy(0, -(saved.anchorOffsetRatio * rectHeight));
+      } catch (_err) {
+      }
+    }
+    const resolvedRowIdx: number = rowIndex >= 0
+      ? rowIndex
+      : Math.max(0, Math.min(this.controller.rows.length - 1, targetListIndex - FIRST_ROW_LIST_INDEX));
+    this.atBottom = false;
+    this.visibleStartIndex = targetListIndex;
+    this.readingAnchorRowKey = this.controller.rows[resolvedRowIdx].rowKey;
+    this.readingAnchorOffsetRatio = saved.anchorOffsetRatio;
+    this.readingAnchorY = saved.anchorOffsetRatio * rectHeight;
+    this.anchorRestoreGuardUntil = Date.now() + ANCHOR_RESTORE_SETTLE_GUARD_MS;
+    this.clearRestoreTimer();
+    this.renderedRevision = this.controller.attachmentRevision;
   }
 
   private resolveInitialListIndex(): number {
-    const maxIndex: number = this.controller.rows.length > 0
-      ? this.controller.rows.length + FIRST_ROW_LIST_INDEX
-      : 0;
-    if (this.atBottom) {
-      return maxIndex;
+    if (this.pendingRestoreState !== undefined) {
+      return this.resolveRestoredListIndex(this.pendingRestoreState);
     }
-    if (this.visibleStartIndex <= 0) {
-      return 0;
-    }
-    return this.visibleStartIndex > maxIndex ? maxIndex : this.visibleStartIndex;
+    return this.resolveRestoredListIndex(this.makeCurrentScrollSnapshot());
   }
 
   private isShowingColdSkeleton(): boolean {
+    if (!this.disposed && this.focus.notificationSessionLoading) {
+      return true;
+    }
     if (this.disposed || this.focus.remoteAccessState === 'signed_out' ||
       this.focus.remoteAccessState === 'select_device' || this.focus.activeSessionId.length === 0 ||
       this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING) {
@@ -852,8 +1052,12 @@ export struct ChatStagePanel {
   // Explicit re-entry: sending a prompt, tapping the pill, switching session or resetting a demo
   // scenario. This is the only path that may move the list without the reader's scroll intent.
   private scrollToBottom(animated: boolean): void {
+    this.clearRestoreTimer();
+    this.anchorRestoreGuardUntil = 0;
+    this.clearReadingAnchor();
     this.atBottom = true;
     this.unseenNewContent = false;
+    this.renderedRevision = this.controller.attachmentRevision;
     this.syncActiveScrollState();
     // Returning to the bottom cancels any pending history restore: the reader already moved.
     this.discardAnchor();
@@ -880,7 +1084,11 @@ export struct ChatStagePanel {
   }
 
   private sampleReadingAnchor(startIndex: number = this.visibleStartIndex): void {
-    if (this.disposed || this.atBottom || this.controller.rows.length === 0) {
+    if (this.disposed || this.controller.rows.length === 0) {
+      return;
+    }
+    if (this.atBottom) {
+      this.clearReadingAnchor();
       return;
     }
     let rowIndex: number = startIndex - FIRST_ROW_LIST_INDEX;
@@ -895,25 +1103,27 @@ export struct ChatStagePanel {
       const rect: RectResult = this.activeScroller().getItemRect(rowIndex + FIRST_ROW_LIST_INDEX);
       if (rect.height > 0) {
         this.readingAnchorY = rect.y;
+        this.readingAnchorOffsetRatio = this.clampAnchorOffsetRatio(rect.y, rect.height);
       }
     } catch (_err) {
       this.readingAnchorY = 0;
+      this.readingAnchorOffsetRatio = 0;
     }
   }
 
   private handleViewportWidthChanged(): void {
-    if (this.disposed || this.touchActive || this.controller.rows.length === 0) {
+    if (this.disposed || this.touchActive || this.pendingScrollRestore || this.controller.rows.length === 0) {
       return;
     }
     this.clearWidthResizeTimers();
     const revision: number = this.controller.attachmentRevision;
-    if (this.atBottom || this.isNearBottom()) {
-      this.atBottom = true;
+    if (this.atBottom) {
       this.unseenNewContent = false;
+      this.clearReadingAnchor();
       this.pinToBottom(true);
       this.widthFollowSettleTimer = setTimeout(() => {
         this.widthFollowSettleTimer = -1;
-        if (this.isCurrentStage(revision) && this.atBottom && !this.touchActive) {
+        if (this.isCurrentStage(revision) && this.atBottom && !this.touchActive && !this.pendingScrollRestore) {
           this.pinToBottom(false);
         }
       }, 140);
@@ -923,13 +1133,14 @@ export struct ChatStagePanel {
       this.sampleReadingAnchor(this.visibleStartIndex);
     }
     const anchorKey: string = this.readingAnchorRowKey;
+    const anchorOffsetRatio: number = this.readingAnchorOffsetRatio;
     const anchorOffsetY: number = this.readingAnchorY;
     if (anchorKey.length === 0) {
       return;
     }
     this.anchorRestoreGuardUntil = Date.now() + 720;
     const restoreOnce = (): void => {
-      if (!this.isCurrentStage(revision) || this.atBottom || this.touchActive) {
+      if (!this.isCurrentStage(revision) || this.atBottom || this.touchActive || this.pendingScrollRestore) {
         return;
       }
       const rowIndex: number = this.controller.indexOfRowKey(anchorKey);
@@ -940,7 +1151,10 @@ export struct ChatStagePanel {
       try {
         const scroller: ListScroller = this.activeScroller();
         scroller.scrollToIndex(rowIndex + FIRST_ROW_LIST_INDEX, false, ScrollAlign.START);
-        if (Math.abs(anchorOffsetY) > 1) {
+        const nextRect: RectResult = scroller.getItemRect(rowIndex + FIRST_ROW_LIST_INDEX);
+        if (nextRect.height > 0 && Math.abs(anchorOffsetRatio) > 0.001) {
+          scroller.scrollBy(0, -(anchorOffsetRatio * nextRect.height));
+        } else if (Math.abs(anchorOffsetY) > 1) {
           scroller.scrollBy(0, -anchorOffsetY);
         }
       } catch (_err) {
@@ -970,7 +1184,8 @@ export struct ChatStagePanel {
   // reader. One timer serves both the streamed batches and the soft refreshes, so the two paths can
   // never pin inside the same interval; a pending pin re-checks every gate when it fires.
   private requestFollowBottom(): void {
-    if (!this.atBottom || this.renderedRevision !== this.controller.attachmentRevision || this.touchActive) {
+    if (!this.atBottom || this.pendingScrollRestore ||
+      this.renderedRevision !== this.controller.attachmentRevision || this.touchActive) {
       return;
     }
     if (this.followTimer >= 0) {
@@ -980,7 +1195,7 @@ export struct ChatStagePanel {
     const wait: number = elapsed >= FOLLOW_MIN_INTERVAL_MS ? 0 : FOLLOW_MIN_INTERVAL_MS - elapsed;
     this.followTimer = setTimeout(() => {
       this.followTimer = -1;
-      if (this.disposed || !this.atBottom || this.touchActive ||
+      if (this.disposed || !this.atBottom || this.touchActive || this.pendingScrollRestore ||
         this.renderedRevision !== this.controller.attachmentRevision) {
         return;
       }
@@ -1013,7 +1228,7 @@ export struct ChatStagePanel {
     this.followLayoutTimer = setTimeout(() => {
       this.followLayoutTimer = -1;
       if (this.isCurrentStage(revision) && this.renderedRevision === revision &&
-        this.atBottom && !this.touchActive && !this.isNearBottom(0)) {
+        this.atBottom && !this.touchActive && !this.pendingScrollRestore && !this.isNearBottom(0)) {
         this.pinToBottom(false);
       }
     }, FOLLOW_LAYOUT_SETTLE_MS);
@@ -1049,6 +1264,10 @@ export struct ChatStagePanel {
       this.touchActive = true;
       this.touchScrolledUp = false;
       this.touchScrolledDown = false;
+      if (this.pendingScrollRestore) {
+        this.clearRestoreTimer();
+        this.renderedRevision = this.controller.attachmentRevision;
+      }
       return;
     }
     if (event.type !== TouchType.Up && event.type !== TouchType.Cancel) {
@@ -1067,11 +1286,14 @@ export struct ChatStagePanel {
     if (scrolledDown && this.isNearBottom()) {
       this.atBottom = true;
       this.unseenNewContent = false;
+      this.clearReadingAnchor();
+      this.anchorRestoreGuardUntil = 0;
       this.syncActiveScrollState();
       return;
     }
     if (scrolledUp) {
       this.atBottom = false;
+      this.sampleReadingAnchor(this.visibleStartIndex);
       this.syncActiveScrollState();
     }
   }
@@ -1118,6 +1340,8 @@ export struct ChatStagePanel {
       if (this.isNearBottom()) {
         this.atBottom = true;
         this.unseenNewContent = false;
+        this.clearReadingAnchor();
+        this.anchorRestoreGuardUntil = 0;
         this.syncActiveScrollState();
       }
     }
@@ -1346,7 +1570,7 @@ export struct ChatStagePanel {
       if (healthy) {
         this.focus.connectionHealth = ConnectionHealthState.ONLINE;
         this.focus.connectionHealthReason = '';
-        void this.controller.refreshInPlace();
+        void this.controller.refreshInPlace('reconnect');
       } else {
         this.focus.connectionHealth = ConnectionHealthState.HOST_SLEEPING;
       }
@@ -1527,17 +1751,72 @@ export struct ChatStagePanel {
       .animation({ curve: MotionCurves.springMicro() }))
   }
 
+  private shouldShowHistorySyncNotice(): boolean {
+    return this.controller.historySyncNotice.length > 0 &&
+      this.controller.historySyncNotice !== this.dismissedSyncNoticeText;
+  }
+
+  @Builder
+  private renderHistorySyncNoticeCapsule(): void {
+    Row() {
+      Row({ space: 4 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
+            .fontSize(12)
+            .fontColor([this.palette().warningAmber])
+            .flexShrink(0)
+          Text(this.controller.historySyncNotice)
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontColor(this.palette().warningAmber)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 200 })
+          Text('重试')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().warningAmber)
+            .flexShrink(0)
+        }
+        .padding({ left: 10, right: 6, top: 6, bottom: 6 })
+        .constraintSize({ minHeight: 36 })
+        .alignItems(VerticalAlign.Center)
+        .accessibilityText(`${this.controller.historySyncNotice}，点击重试同步`)
+        .onClick(() => {
+          void this.controller.refreshInPlace('retry');
+        })
+
+        Row() {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(12)
+            .fontColor([this.palette().warningAmber])
+        }
+        .width(36)
+        .height(36)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(KimiRadius.PILL)
+        .accessibilityText('关闭同步提示')
+        .onClick(() => {
+          this.dismissedSyncNoticeText = this.controller.historySyncNotice;
+        })
+      }
+      .padding({ right: 2 })
+      .borderRadius(KimiRadius.PILL)
+      .backgroundColor(this.palette().warningAmberSoft)
+      .border({ width: 0.5, color: this.palette().warningAmber })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding({ left: KimiSpacing.MD, right: KimiSpacing.MD })
+    .position({ x: 0, y: this.topReserveVp + 6 })
+    .hitTestBehavior(HitTestMode.Transparent)
+    .transition(TransitionEffect.OPACITY.animation({ curve: MotionCurves.springMicro() }))
+  }
+
   @Builder
   private renderHistoryHeader(): void {
     Row({ space: 6 }) {
-      if (this.controller.historySyncNotice.length > 0) {
-        Text(this.controller.historySyncNotice)
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontColor(this.palette().warningAmber)
-          .onClick(() => {
-            void this.controller.refreshInPlace();
-          })
-      } else if (this.controller.loadingEarlier) {
+      if (this.controller.loadingEarlier) {
         LoadingProgress()
           .width(12)
           .height(12)
@@ -1595,6 +1874,7 @@ export struct ChatStagePanel {
         description: description,
         actionLabel: actionLabel,
         isDark: this.focus.isDarkTheme(),
+        fontScale: this.prefs.appFontScale,
         onAction: onAction
       })
     }
@@ -1616,6 +1896,7 @@ export struct ChatStagePanel {
         diagnosticCode: 'HTTP_504_GATEWAY_TIMEOUT',
         actionLabel: this.wakingUp ? '正在重新探活…' : '重新探活',
         isDark: this.focus.isDarkTheme(),
+        fontScale: this.prefs.appFontScale,
         onAction: () => {
           void this.handleRetryWakeup();
         }
@@ -1637,6 +1918,7 @@ export struct ChatStagePanel {
         diagnosticCode: 'SESSION_LOAD_FAILED',
         actionLabel: '重新加载',
         isDark: this.focus.isDarkTheme(),
+        fontScale: this.prefs.appFontScale,
         onAction: () => {
           this.attachSession();
         }
@@ -1795,13 +2077,14 @@ export struct ChatStagePanel {
               tone: 'empty',
               title: '还没有对话内容',
               description: '在下方输入框向远端电脑提问，或点击 ＋ 引用文件。',
-              isDark: this.focus.isDarkTheme()
+              isDark: this.focus.isDarkTheme(),
+              fontScale: this.prefs.appFontScale
             })
           }
           .width('100%')
         }
 
-        if (this.controller.rows.length > 0 || this.controller.historySyncNotice.length > 0) {
+        if (this.controller.rows.length > 0) {
           ListItem() {
             this.renderHistoryHeader()
           }
@@ -1865,20 +2148,21 @@ export struct ChatStagePanel {
       .maintainVisibleContentPosition(true)
       .onAreaChange((previous: Area, area: Area) => {
         const rev: number = this.controller.attachmentRevision;
-        const firstForRev: boolean = this.renderedRevision !== rev;
         const prevW: number = typeof previous.width === 'number' && previous.width > 0
           ? previous.width
           : this.listViewportWidth;
         const nextW: number = typeof area.width === 'number' ? area.width : 0;
         this.listViewportHeight = typeof area.height === 'number' ? area.height : 0;
         this.listViewportWidth = nextW;
-        this.renderedRevision = rev;
-        if (firstForRev && this.pendingScrollRestore) {
-          this.applyPendingScrollRestore();
-        } else if (prevW > 0 && nextW > 0 && Math.abs(prevW - nextW) > 1) {
-          this.handleViewportWidthChanged();
-        } else if (previous.height !== area.height) {
-          this.requestFollowBottom();
+        if (this.pendingScrollRestore) {
+          this.applyPendingScrollRestore(0);
+        } else {
+          this.renderedRevision = rev;
+          if (prevW > 0 && nextW > 0 && Math.abs(prevW - nextW) > 1) {
+            this.handleViewportWidthChanged();
+          } else if (previous.height !== area.height) {
+            this.requestFollowBottom();
+          }
         }
       })
       .onTouch((event: TouchEvent) => {
@@ -1891,17 +2175,26 @@ export struct ChatStagePanel {
         this.handleListScroll(offset, source);
       })
       .onScrollIndex((start: number, _end: number) => {
+        if (this.pendingScrollRestore || Date.now() < this.anchorRestoreGuardUntil) {
+          return;
+        }
         if (start !== this.visibleStartIndex) {
           this.visibleStartIndex = start;
+          if (!this.atBottom) {
+            this.sampleReadingAnchor(start);
+          }
           this.syncActiveScrollState();
-        }
-        if (!this.atBottom && Date.now() >= this.anchorRestoreGuardUntil) {
+        } else if (!this.atBottom) {
           this.sampleReadingAnchor(start);
         }
       })
       .onScrollStop(() => {
-        if (!this.atBottom && !this.disposed) {
+        if (this.disposed || this.pendingScrollRestore || Date.now() < this.anchorRestoreGuardUntil) {
+          return;
+        }
+        if (!this.atBottom) {
           this.sampleReadingAnchor(this.visibleStartIndex);
+          this.syncActiveScrollState();
         }
       })
       .onReachStart(() => {
@@ -1916,6 +2209,8 @@ export struct ChatStagePanel {
 
       if (this.controller.isRefreshing && this.controller.rows.length > 0) {
         this.renderRefreshingCapsule()
+      } else if (this.shouldShowHistorySyncNotice()) {
+        this.renderHistorySyncNoticeCapsule()
       }
 
       if (!this.atBottom && this.controller.rows.length > 0) {
@@ -2029,6 +2324,10 @@ export struct ChatStagePanel {
         },
         onCancel: (promptId: string) => {
           this.controller.cancelLocalQueued(promptId);
+        },
+        onDismissNotice: () => {
+          this.controller.localQueue.notice = '';
+          this.controller.remoteQueueNotice = '';
         }
       })
 
@@ -2104,7 +2403,9 @@ export struct ChatStagePanel {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
-        if (this.focus.remoteAccessState === 'signed_out') {
+        if (this.focus.notificationSessionLoading) {
+          this.renderSessionSkeleton()
+        } else if (this.focus.remoteAccessState === 'signed_out') {
           this.renderOnboarding('尚未登录远程账号', '登录后连接电脑并打开会话。', '登录远程账号', () => {
             this.focus.openAuthLoginSheet();
           })

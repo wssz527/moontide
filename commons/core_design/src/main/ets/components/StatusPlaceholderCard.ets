@@ -1,4 +1,14 @@
-import { getKimiPalette, KimiColorPalette, KimiRadius, KimiSpacing, KimiTypography } from '../tokens/DesignTokens';
+import {
+  AppFontScaleKey,
+  getKimiPalette,
+  KimiColorPalette,
+  KimiRadius,
+  KimiSpacing,
+  KimiTypography,
+  scaleChromeFontSize,
+  scaleFontSize,
+  scaleLineHeight
+} from '../tokens/DesignTokens';
 
 export type PlaceholderCardTone = 'empty' | 'sleeping_504' | 'error' | 'unsupported';
 
@@ -11,6 +21,7 @@ export struct StatusPlaceholderCard {
   @Param actionLabel: string = '';
   @Param secondaryActionLabel: string = '';
   @Param isDark: boolean = false;
+  @Param fontScale: AppFontScaleKey = 'standard';
   @Param onAction?: () => void = undefined;
   @Param onSecondaryAction?: () => void = undefined;
 
@@ -68,7 +79,7 @@ export struct StatusPlaceholderCard {
           .borderRadius(4)
           .backgroundColor(this.getBadgeColor())
         Text(this.getBadgeLabel())
-          .fontSize(KimiTypography.CAPTION)
+          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.fontScale))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.getBadgeColor())
       }
@@ -77,16 +88,17 @@ export struct StatusPlaceholderCard {
       .backgroundColor(this.getBadgeSoftBg())
 
       Text(this.title)
-        .fontSize(KimiTypography.TITLE_MD)
+        .fontSize(scaleFontSize(KimiTypography.TITLE_MD, this.fontScale))
+        .lineHeight(scaleLineHeight(23, this.fontScale))
         .fontWeight(600)
         .fontColor(this.getPalette().textPrimary)
         .textAlign(TextAlign.Center)
 
       if (this.description.length > 0) {
         Text(this.description)
-          .fontSize(KimiTypography.BODY)
+          .fontSize(scaleFontSize(KimiTypography.BODY, this.fontScale))
           .fontColor(this.getPalette().textSecondary)
-          .lineHeight(21)
+          .lineHeight(scaleLineHeight(21, this.fontScale))
           .textAlign(TextAlign.Center)
       }
 
@@ -94,13 +106,13 @@ export struct StatusPlaceholderCard {
         Row({ space: KimiSpacing.SM }) {
           if (this.actionLabel.length > 0) {
             Button(this.actionLabel)
-              .fontSize(KimiTypography.BODY)
+              .fontSize(scaleChromeFontSize(KimiTypography.BODY, this.fontScale))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.getPalette().primaryOnBrand)
               .backgroundColor(this.getPalette().primaryBrand)
               .borderRadius(KimiRadius.PILL)
-              .height(38)
-              .padding({ left: 18, right: 18 })
+              .constraintSize({ minHeight: 38 })
+              .padding({ left: 18, right: 18, top: 8, bottom: 8 })
               .onClick(() => {
                 if (this.onAction !== undefined) {
                   this.onAction();
@@ -110,13 +122,13 @@ export struct StatusPlaceholderCard {
 
           if (this.secondaryActionLabel.length > 0) {
             Button(this.secondaryActionLabel)
-              .fontSize(KimiTypography.BODY)
+              .fontSize(scaleChromeFontSize(KimiTypography.BODY, this.fontScale))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.getPalette().textPrimary)
               .backgroundColor(this.getPalette().surfaceSubtle)
               .borderRadius(KimiRadius.PILL)
-              .height(38)
-              .padding({ left: 16, right: 16 })
+              .constraintSize({ minHeight: 38 })
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
               .onClick(() => {
                 if (this.onSecondaryAction !== undefined) {
                   this.onSecondaryAction();
@@ -129,7 +141,7 @@ export struct StatusPlaceholderCard {
 
       if (this.diagnosticCode.length > 0) {
         Text(`诊断标识：${this.diagnosticCode}`)
-          .fontSize(KimiTypography.MICRO)
+          .fontSize(scaleFontSize(KimiTypography.MICRO, this.fontScale))
           .fontColor(this.getPalette().textTertiary)
           .margin({ top: KimiSpacing.XXS })
       }

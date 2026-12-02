@@ -117,18 +117,35 @@ export async function focusNotificationSession(focus: WorkspaceFocusStore, route
   if (!route.matchesConnection(snapshot, focus.activeLocalOrigin) || route.deviceId !== snapshot.deviceId) {
     throw new Error('Notification source changed');
   }
-  const session: SessionSummary = await snapshot.source.getSession(snapshot.sessionId, true, snapshot.hostId);
-  if (!isLatest() || !DataSourceProvider.isRemoteSourceCurrent(snapshot)) {
+  if (!isLatest()) {
     return;
   }
-  if (session.id !== snapshot.sessionId || session.archived ||
-    (session.hostId.length > 0 && session.hostId !== snapshot.hostId)) {
-    throw new Error('Session response did not match the notification route');
-  }
-  if (focus.activeSessionId !== snapshot.sessionId || focus.activeHostId !== snapshot.hostId) {
-    focus.selectSession(session.workspaceId, session.cwd, snapshot.sessionId, session.title, snapshot.hostId);
-    focus.activeGitBranch = session.git?.branch ?? '—';
-  }
+  const sameSession: boolean = focus.activeSessionId === snapshot.sessionId && focus.activeHostId === snapshot.hostId;
   dismissSessionJumpOverlays(focus);
-  focus.requestJumpToSession(snapshot.sessionId, route.interactionId, snapshot.hostId);
+  focus.notificationSessionLoading = !sameSession;
+  if (sameSession) {
+    focus.requestJumpToSession(snapshot.sessionId, route.interactionId, snapshot.hostId, true);
+  }
+  try {
+    const session: SessionSummary = await snapshot.source.getSession(snapshot.sessionId, true, snapshot.hostId);
+    if (!isLatest() || !DataSourceProvider.isRemoteSourceCurrent(snapshot) ||
+      !route.matchesConnection(snapshot, focus.activeLocalOrigin)) {
+      return;
+    }
+    if (session.id !== snapshot.sessionId || session.archived ||
+      (session.hostId.length > 0 && session.hostId !== snapshot.hostId)) {
+      throw new Error('Session response did not match the notification route');
+    }
+    if (!sameSession) {
+      focus.selectSession(session.workspaceId, session.cwd, snapshot.sessionId, session.title, snapshot.hostId);
+      focus.activeGitBranch = session.git?.branch ?? '—';
+      focus.requestJumpToSession(snapshot.sessionId, route.interactionId, snapshot.hostId, false);
+    } else if (session.git?.branch !== undefined && session.git.branch.length > 0) {
+      focus.activeGitBranch = session.git.branch;
+    }
+  } finally {
+    if (isLatest()) {
+      focus.notificationSessionLoading = false;
+    }
+  }
 }

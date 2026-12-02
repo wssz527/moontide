@@ -7,6 +7,7 @@ import {
   SessionActivity,
   SessionGlobalChange,
   SessionListQuery,
+  SessionListResponse,
   SessionSummary,
   SshHostItem,
   SshHostStatus,
@@ -435,6 +436,21 @@ export interface SidebarPageAppendResult {
   nextPageToken: string;
 }
 
+export interface SidebarSessionRefreshResult {
+  items: SessionSummary[];
+  hasMore: boolean;
+  nextPageToken: string;
+  loadedPages: number;
+  preservedTailOnPartialFailure: boolean;
+}
+
+export interface SessionPageFetchCallbacks {
+  fetchFirstPage: () => Promise<SessionListResponse>;
+  fetchNextPage: (pageToken: string) => Promise<SessionListResponse>;
+  reconcilePage: (items: SessionSummary[]) => SessionSummary[];
+  isCancelled: () => boolean;
+}
+
 export function mergeSessionPages(
   existing: SessionSummary[],
   incoming: SessionSummary[]
@@ -491,6 +507,143 @@ export function applySessionPageAppend(
     addedCount: addedCount,
     hasMore: hasMore,
     nextPageToken: hasMore ? nextToken : ''
+  };
+}
+
+export function mergeFirstPageRefreshWithTail(
+  existing: SessionSummary[],
+  refreshedPrefix: SessionSummary[],
+  prefixHasMore: boolean,
+  prefixNextToken: string | undefined,
+  existingHasMore: boolean,
+  existingNextToken: string,
+  existingLoadedPages: number,
+  shouldDropExisting?: (item: SessionSummary) => boolean,
+  isProtectedExisting?: (item: SessionSummary) => boolean
+): SidebarSessionRefreshResult {
+  const normalizedPrefix: SessionSummary[] = mergeSessionPages([], refreshedPrefix);
+  const cleanPrefixToken: string = (prefixNextToken ?? '').trim();
+  const hasPrefixMore: boolean = prefixHasMore && cleanPrefixToken.length > 0;
+  if (!hasPrefixMore) {
+    return {
+      items: normalizedPrefix,
+      hasMore: false,
+      nextPageToken: '',
+      loadedPages: 1,
+      preservedTailOnPartialFailure: false
+    };
+  }
+  const targetPages: number = Math.max(1, Math.floor(existingLoadedPages));
+  if (targetPages <= 1 && existing.length <= normalizedPrefix.length) {
+    return {
+      items: normalizedPrefix,
+      hasMore: hasPrefixMore,
+      nextPageToken: cleanPrefixToken,
+      loadedPages: 1,
+      preservedTailOnPartialFailure: false
+    };
+  }
+  const prefixKeys: Set<string> = new Set<string>();
+  let prefixMinTimeMs: number = 0;
+  for (let i: number = 0; i < normalizedPrefix.length; i++) {
+    const item: SessionSummary = normalizedPrefix[i];
+    prefixKeys.add(composeSessionIdentityKey(item.hostId, item.id));
+    const ts: number = parseSessionTimestampMs(item.updatedAt);
+    if (ts > 0 && (prefixMinTimeMs === 0 || ts < prefixMinTimeMs)) {
+      prefixMinTimeMs = ts;
+    }
+  }
+  const survivingExisting: SessionSummary[] = [];
+  for (let i: number = 0; i < existing.length; i++) {
+    const item: SessionSummary = existing[i];
+    if (shouldDropExisting !== undefined && shouldDropExisting(item)) {
+      continue;
+    }
+    const key: string = composeSessionIdentityKey(item.hostId, item.id);
+    if (!prefixKeys.has(key) && prefixMinTimeMs > 0) {
+      const itemTimeMs: number = parseSessionTimestampMs(item.updatedAt);
+      const protectedItem: boolean = isProtectedExisting !== undefined && isProtectedExisting(item);
+      if (itemTimeMs > prefixMinTimeMs && !protectedItem) {
+        continue;
+      }
+    }
+    survivingExisting.push(item);
+  }
+  const merged: SessionSummary[] = mergeSessionPages(normalizedPrefix, survivingExisting);
+  const cleanExistingToken: string = existingNextToken.trim();
+  const keepExistingMore: boolean = existingHasMore && cleanExistingToken.length > 0;
+  return {
+    items: merged,
+    hasMore: keepExistingMore,
+    nextPageToken: keepExistingMore ? cleanExistingToken : '',
+    loadedPages: targetPages,
+    preservedTailOnPartialFailure: true
+  };
+}
+
+export async function refreshSessionPagesToDepth(
+  resolveTargetPages: () => number,
+  existing: SessionSummary[],
+  existingHasMore: boolean,
+  existingNextPageToken: string,
+  callbacks: SessionPageFetchCallbacks,
+  shouldDropExistingOnFallback?: (item: SessionSummary) => boolean,
+  isProtectedExistingOnFallback?: (item: SessionSummary) => boolean
+): Promise<SidebarSessionRefreshResult | undefined> {
+  const firstResponse: SessionListResponse = await callbacks.fetchFirstPage();
+  if (callbacks.isCancelled()) {
+    return undefined;
+  }
+  const firstReconciled: SessionSummary[] = callbacks.reconcilePage(firstResponse.items);
+  let merged: SessionSummary[] = mergeSessionPages([], firstReconciled);
+  let nextToken: string = (firstResponse.nextPageToken ?? '').trim();
+  let hasMore: boolean = firstResponse.hasMore && nextToken.length > 0;
+  let pagesFetched: number = 1;
+  const seenTokens: Set<string> = new Set<string>();
+
+  while (pagesFetched < Math.max(1, Math.floor(resolveTargetPages())) &&
+    hasMore && nextToken.length > 0 && !seenTokens.has(nextToken)) {
+    seenTokens.add(nextToken);
+    try {
+      const nextResponse: SessionListResponse = await callbacks.fetchNextPage(nextToken);
+      if (callbacks.isCancelled()) {
+        return undefined;
+      }
+      const nextReconciled: SessionSummary[] = callbacks.reconcilePage(nextResponse.items);
+      const appended: SidebarPageAppendResult = applySessionPageAppend(
+        merged,
+        nextReconciled,
+        nextResponse.hasMore,
+        nextResponse.nextPageToken
+      );
+      merged = appended.sessions;
+      hasMore = appended.hasMore;
+      nextToken = appended.nextPageToken;
+      pagesFetched += 1;
+    } catch (_err) {
+      if (callbacks.isCancelled()) {
+        return undefined;
+      }
+      return mergeFirstPageRefreshWithTail(
+        existing,
+        merged,
+        hasMore,
+        nextToken,
+        existingHasMore,
+        existingNextPageToken,
+        Math.max(pagesFetched, Math.floor(resolveTargetPages())),
+        shouldDropExistingOnFallback,
+        isProtectedExistingOnFallback
+      );
+    }
+  }
+
+  return {
+    items: merged,
+    hasMore: hasMore,
+    nextPageToken: hasMore ? nextToken : '',
+    loadedPages: pagesFetched,
+    preservedTailOnPartialFailure: false
   };
 }
 
@@ -1409,60 +1562,294 @@ export interface SessionTargetOption {
   hostId: string;
 }
 
+export type SessionUpdateKind = 'meta' | 'work';
+
+export interface RealtimeSessionChangeOptions {
+  updateKind?: SessionUpdateKind;
+  titleChanged?: boolean;
+  lastPromptChanged?: boolean;
+  eventCreatedAt?: string;
+  sourceHostId?: string;
+}
+
 export interface RealtimeSessionListsResult {
   active: SessionSummary[];
   archived: SessionSummary[];
   changed: boolean;
 }
 
-function matchesSessionEventTarget(existing: SessionSummary, incoming: SessionSummary): boolean {
-  if (existing.id !== incoming.id) {
-    return false;
-  }
-  if (incoming.hostId.length === 0 || existing.hostId.length === 0) {
-    return true;
-  }
-  return existing.hostId === incoming.hostId;
+export interface RealtimeSessionStamp {
+  lifecycleSeq: number;
+  lifecycleTimeMs: number;
+  removed?: boolean;
+  archived?: boolean;
+  archivedAt?: string;
+  activitySeq: number;
+  activityTimeMs: number;
+  activity?: SessionActivity;
+  activityMainTurnOnly: boolean;
+  pendingSeq: number;
+  pendingTimeMs: number;
+  pendingInteraction?: PendingInteractionKind;
+  outcomeSeq: number;
+  outcomeTimeMs: number;
+  lastTurnOutcome?: TurnOutcome;
+  titleSeq: number;
+  titleTimeMs: number;
+  title?: string;
+  lastPromptSeq: number;
+  lastPromptTimeMs: number;
+  lastPrompt?: string;
+  updatedAtSeq: number;
+  updatedAtTimeMs: number;
+  updatedAt?: string;
 }
 
-function mergeSessionSummaryInto(target: SessionSummary, incoming: SessionSummary): SessionSummary {
-  if (incoming.workspaceId.length > 0) {
+const REALTIME_STAMP_LIMIT: number = 512;
+
+export function parseSessionTimestampMs(raw: string): number {
+  const trimmed: string = raw.trim();
+  if (trimmed.length === 0) {
+    return 0;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  const parsed: number = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+export function resolveSessionEventHostId(incomingHostId: string, sourceHostId?: string): string | undefined {
+  const normalizedIncoming: string = incomingHostId.trim();
+  const normalizedSource: string = (sourceHostId ?? '').trim();
+  if (normalizedSource.length > 0 && normalizedIncoming.length > 0 && normalizedIncoming !== normalizedSource) {
+    return undefined;
+  }
+  return normalizedIncoming.length > 0 ? normalizedIncoming : normalizedSource;
+}
+
+export function matchesSessionIdentity(item: SessionSummary, sessionId: string, hostId: string): boolean {
+  return item.id.trim() === sessionId.trim() && item.hostId.trim() === hostId.trim();
+}
+
+function cloneSessionSummary(source: SessionSummary, overrideHostId?: string): SessionSummary {
+  const copy: SessionSummary = new SessionSummary();
+  copy.id = source.id;
+  copy.workspaceId = source.workspaceId;
+  copy.cwd = source.cwd;
+  copy.title = source.title;
+  copy.createdAt = source.createdAt;
+  copy.updatedAt = source.updatedAt;
+  copy.activity = source.activity;
+  copy.pendingInteraction = source.pendingInteraction;
+  copy.activityReported = source.activityReported;
+  copy.pendingInteractionReported = source.pendingInteractionReported;
+  copy.lastTurnOutcome = source.lastTurnOutcome;
+  copy.archived = source.archived;
+  copy.archivedAt = source.archivedAt;
+  copy.lastPrompt = source.lastPrompt;
+  copy.metadataRawJson = source.metadataRawJson;
+  copy.git = source.git;
+  copy.hostId = overrideHostId !== undefined ? overrideHostId.trim() : source.hostId.trim();
+  return copy;
+}
+
+function shouldAdvanceTimestamp(currentIso: string, incomingIso: string): boolean {
+  if (incomingIso.length === 0) {
+    return false;
+  }
+  if (currentIso.length === 0) {
+    return true;
+  }
+  const currentMs: number = parseSessionTimestampMs(currentIso);
+  const incomingMs: number = parseSessionTimestampMs(incomingIso);
+  return currentMs === 0 || incomingMs === 0 || incomingMs >= currentMs;
+}
+
+function mergeSessionSummaryInto(
+  target: SessionSummary,
+  incoming: SessionSummary,
+  options?: RealtimeSessionChangeOptions
+): boolean {
+  const updateKind: SessionUpdateKind | undefined = options?.updateKind;
+  let changed: boolean = false;
+
+  if (updateKind === 'meta') {
+    let appliedMetaField: boolean = false;
+    if (incoming.workspaceId.length > 0 && target.workspaceId !== incoming.workspaceId) {
+      target.workspaceId = incoming.workspaceId;
+      changed = true;
+      appliedMetaField = true;
+    }
+    if (incoming.cwd.length > 0 && target.cwd !== incoming.cwd) {
+      target.cwd = incoming.cwd;
+      changed = true;
+      appliedMetaField = true;
+    }
+    if (incoming.createdAt.length > 0 && target.createdAt !== incoming.createdAt) {
+      target.createdAt = incoming.createdAt;
+      changed = true;
+      appliedMetaField = true;
+    }
+    const applyTitle: boolean = options?.titleChanged === true ||
+      (options?.titleChanged === undefined && incoming.title.trim().length > 0);
+    if (applyTitle) {
+      appliedMetaField = true;
+      if (target.title !== incoming.title) {
+        target.title = incoming.title;
+        changed = true;
+      }
+    }
+    const applyLastPrompt: boolean = options?.lastPromptChanged === true ||
+      (options?.lastPromptChanged === undefined && incoming.lastPrompt.length > 0);
+    if (applyLastPrompt) {
+      appliedMetaField = true;
+      if (target.lastPrompt !== incoming.lastPrompt) {
+        target.lastPrompt = incoming.lastPrompt;
+        changed = true;
+      }
+    }
+    if (incoming.metadataRawJson.length > 0 && target.metadataRawJson !== incoming.metadataRawJson) {
+      target.metadataRawJson = incoming.metadataRawJson;
+      changed = true;
+      appliedMetaField = true;
+    }
+    if (incoming.git !== undefined && target.git !== incoming.git) {
+      target.git = incoming.git;
+      changed = true;
+      appliedMetaField = true;
+    }
+    if (appliedMetaField && shouldAdvanceTimestamp(target.updatedAt, incoming.updatedAt) &&
+      target.updatedAt !== incoming.updatedAt) {
+      target.updatedAt = incoming.updatedAt;
+      changed = true;
+    }
+    return changed;
+  }
+
+  if (updateKind === 'work') {
+    let appliedWorkField: boolean = false;
+    if (incoming.activityReported !== false) {
+      appliedWorkField = true;
+      if (target.activity !== incoming.activity) {
+        target.activity = incoming.activity;
+        changed = true;
+      }
+    }
+    if (incoming.pendingInteractionReported !== false) {
+      appliedWorkField = true;
+      if (target.pendingInteraction !== incoming.pendingInteraction) {
+        target.pendingInteraction = incoming.pendingInteraction;
+        changed = true;
+      }
+    }
+    if (incoming.lastTurnOutcome !== undefined) {
+      appliedWorkField = true;
+      if (target.lastTurnOutcome !== incoming.lastTurnOutcome) {
+        target.lastTurnOutcome = incoming.lastTurnOutcome;
+        changed = true;
+      }
+    }
+    if (appliedWorkField && shouldAdvanceTimestamp(target.updatedAt, incoming.updatedAt) &&
+      target.updatedAt !== incoming.updatedAt) {
+      target.updatedAt = incoming.updatedAt;
+      changed = true;
+    }
+    return changed;
+  }
+
+  const targetTimeMs: number = parseSessionTimestampMs(target.updatedAt);
+  const incomingTimeMs: number = parseSessionTimestampMs(incoming.updatedAt);
+  const incomingIsOlder: boolean = incomingTimeMs > 0 && targetTimeMs > 0 && incomingTimeMs < targetTimeMs;
+  if (incomingIsOlder) {
+    if (target.workspaceId.length === 0 && incoming.workspaceId.length > 0) {
+      target.workspaceId = incoming.workspaceId;
+      changed = true;
+    }
+    if (target.cwd.length === 0 && incoming.cwd.length > 0) {
+      target.cwd = incoming.cwd;
+      changed = true;
+    }
+    if (target.title.length === 0 && incoming.title.trim().length > 0) {
+      target.title = incoming.title;
+      changed = true;
+    }
+    if (target.createdAt.length === 0 && incoming.createdAt.length > 0) {
+      target.createdAt = incoming.createdAt;
+      changed = true;
+    }
+    if (target.lastPrompt.length === 0 && incoming.lastPrompt.length > 0) {
+      target.lastPrompt = incoming.lastPrompt;
+      changed = true;
+    }
+    if (target.metadataRawJson.length === 0 && incoming.metadataRawJson.length > 0) {
+      target.metadataRawJson = incoming.metadataRawJson;
+      changed = true;
+    }
+    if (target.git === undefined && incoming.git !== undefined) {
+      target.git = incoming.git;
+      changed = true;
+    }
+    if (target.lastTurnOutcome === undefined && incoming.lastTurnOutcome !== undefined) {
+      target.lastTurnOutcome = incoming.lastTurnOutcome;
+      changed = true;
+    }
+    return changed;
+  }
+
+  if (incoming.workspaceId.length > 0 && target.workspaceId !== incoming.workspaceId) {
     target.workspaceId = incoming.workspaceId;
+    changed = true;
   }
-  if (incoming.cwd.length > 0) {
+  if (incoming.cwd.length > 0 && target.cwd !== incoming.cwd) {
     target.cwd = incoming.cwd;
+    changed = true;
   }
-  if (incoming.title.trim().length > 0 || target.title.length === 0) {
+  if ((incoming.title.trim().length > 0 || target.title.length === 0) && target.title !== incoming.title) {
     target.title = incoming.title;
+    changed = true;
   }
-  if (incoming.createdAt.length > 0) {
+  if (incoming.createdAt.length > 0 && target.createdAt !== incoming.createdAt) {
     target.createdAt = incoming.createdAt;
+    changed = true;
   }
-  if (incoming.updatedAt.length > 0) {
+  if (incoming.updatedAt.length > 0 && target.updatedAt !== incoming.updatedAt) {
     target.updatedAt = incoming.updatedAt;
+    changed = true;
   }
-  target.activity = incoming.activity;
-  target.pendingInteraction = incoming.pendingInteraction;
-  if (incoming.lastTurnOutcome !== undefined) {
+  if (incoming.activityReported !== false && target.activity !== incoming.activity) {
+    target.activity = incoming.activity;
+    changed = true;
+  }
+  if (incoming.pendingInteractionReported !== false && target.pendingInteraction !== incoming.pendingInteraction) {
+    target.pendingInteraction = incoming.pendingInteraction;
+    changed = true;
+  }
+  if (incoming.lastTurnOutcome !== undefined && target.lastTurnOutcome !== incoming.lastTurnOutcome) {
     target.lastTurnOutcome = incoming.lastTurnOutcome;
+    changed = true;
   }
-  target.archived = incoming.archived;
-  if (incoming.archivedAt.length > 0 || !incoming.archived) {
+  if (target.archived !== incoming.archived) {
+    target.archived = incoming.archived;
+    changed = true;
+  }
+  if ((incoming.archivedAt.length > 0 || !incoming.archived) && target.archivedAt !== incoming.archivedAt) {
     target.archivedAt = incoming.archivedAt;
+    changed = true;
   }
-  if (incoming.lastPrompt.length > 0) {
+  if (incoming.lastPrompt.length > 0 && target.lastPrompt !== incoming.lastPrompt) {
     target.lastPrompt = incoming.lastPrompt;
+    changed = true;
   }
-  if (incoming.metadataRawJson.length > 0) {
+  if (incoming.metadataRawJson.length > 0 && target.metadataRawJson !== incoming.metadataRawJson) {
     target.metadataRawJson = incoming.metadataRawJson;
+    changed = true;
   }
-  if (incoming.git !== undefined) {
+  if (incoming.git !== undefined && target.git !== incoming.git) {
     target.git = incoming.git;
+    changed = true;
   }
-  if (incoming.hostId.length > 0) {
-    target.hostId = incoming.hostId;
-  }
-  return target;
+  return changed;
 }
 
 export function applyRealtimeSessionChange(
@@ -1470,15 +1857,21 @@ export function applyRealtimeSessionChange(
   archived: SessionSummary[],
   change: SessionGlobalChange,
   incoming: SessionSummary,
-  archivedLoaded: boolean
+  archivedLoaded: boolean,
+  options?: RealtimeSessionChangeOptions
 ): RealtimeSessionListsResult {
-  if (incoming.id.trim().length === 0) {
+  const trimmedId: string = incoming.id.trim();
+  if (trimmedId.length === 0) {
+    return { active: active, archived: archived, changed: false };
+  }
+  const effectiveHostId: string | undefined = resolveSessionEventHostId(incoming.hostId, options?.sourceHostId);
+  if (effectiveHostId === undefined) {
     return { active: active, archived: archived, changed: false };
   }
   const activeIdx: number = active.findIndex((item: SessionSummary): boolean =>
-    matchesSessionEventTarget(item, incoming));
+    matchesSessionIdentity(item, trimmedId, effectiveHostId));
   const archivedIdx: number = archived.findIndex((item: SessionSummary): boolean =>
-    matchesSessionEventTarget(item, incoming));
+    matchesSessionIdentity(item, trimmedId, effectiveHostId));
 
   if (change === 'deleted') {
     if (activeIdx < 0 && archivedIdx < 0) {
@@ -1493,12 +1886,24 @@ export function applyRealtimeSessionChange(
     return { active: nextActive, archived: nextArchived, changed: true };
   }
 
-  if (change === 'archived' || (change === 'updated' && incoming.archived)) {
+  const updateKind: SessionUpdateKind | undefined = options?.updateKind;
+  const eventCreatedAt: string = (options?.eventCreatedAt ?? '').trim();
+  const updatedTriggersArchive: boolean = change === 'updated' && updateKind === undefined && incoming.archived &&
+    (activeIdx < 0 || shouldAdvanceTimestamp(active[activeIdx].updatedAt, incoming.updatedAt));
+
+  if (change === 'archived' || updatedTriggersArchive) {
     const base: SessionSummary = activeIdx >= 0
       ? active[activeIdx]
-      : (archivedIdx >= 0 ? archived[archivedIdx] : incoming);
-    mergeSessionSummaryInto(base, incoming);
+      : (archivedIdx >= 0 ? archived[archivedIdx] : cloneSessionSummary(incoming, effectiveHostId));
+    if (activeIdx >= 0 || archivedIdx >= 0) {
+      mergeSessionSummaryInto(base, incoming);
+    }
     base.archived = true;
+    base.activity = 'idle';
+    base.pendingInteraction = 'none';
+    if (base.archivedAt.length === 0 && eventCreatedAt.length > 0) {
+      base.archivedAt = eventCreatedAt;
+    }
     const nextActive: SessionSummary[] = activeIdx >= 0
       ? active.filter((_: SessionSummary, idx: number): boolean => idx !== activeIdx)
       : active;
@@ -1515,8 +1920,10 @@ export function applyRealtimeSessionChange(
   if (change === 'created' || change === 'restored') {
     const base: SessionSummary = activeIdx >= 0
       ? active[activeIdx]
-      : (archivedIdx >= 0 ? archived[archivedIdx] : incoming);
-    mergeSessionSummaryInto(base, incoming);
+      : (archivedIdx >= 0 ? archived[archivedIdx] : cloneSessionSummary(incoming, effectiveHostId));
+    if (activeIdx >= 0 || archivedIdx >= 0) {
+      mergeSessionSummaryInto(base, incoming);
+    }
     base.archived = false;
     base.archivedAt = '';
     const nextArchived: SessionSummary[] = archivedIdx >= 0
@@ -1530,16 +1937,20 @@ export function applyRealtimeSessionChange(
   }
 
   if (activeIdx >= 0) {
-    mergeSessionSummaryInto(active[activeIdx], incoming);
-    return { active: active, archived: archived, changed: true };
+    const mutated: boolean = mergeSessionSummaryInto(active[activeIdx], incoming, options);
+    return { active: active, archived: archived, changed: mutated };
   }
   if (archivedIdx >= 0) {
-    mergeSessionSummaryInto(archived[archivedIdx], incoming);
-    return { active: active, archived: archived, changed: true };
+    const mutated: boolean = mergeSessionSummaryInto(archived[archivedIdx], incoming, options);
+    return { active: active, archived: archived, changed: mutated };
+  }
+  if (updateKind === 'meta' || updateKind === 'work') {
+    return { active: active, archived: archived, changed: false };
   }
   if (incoming.workspaceId.length > 0 || incoming.cwd.length > 0) {
-    incoming.archived = false;
-    return { active: [incoming].concat(active), archived: archived, changed: true };
+    const inserted: SessionSummary = cloneSessionSummary(incoming, effectiveHostId);
+    inserted.archived = false;
+    return { active: [inserted].concat(active), archived: archived, changed: true };
   }
   return { active: active, archived: archived, changed: false };
 }
@@ -1549,16 +1960,18 @@ export function applyRealtimeSessionActivityPatch(
   sessionId: string,
   nextActivity?: SessionActivity,
   nextPending?: PendingInteractionKind,
-  lastTurnOutcome?: TurnOutcome
+  lastTurnOutcome?: TurnOutcome,
+  hostId: string = ''
 ): boolean {
   const trimmedId: string = sessionId.trim();
+  const normalizedHostId: string = hostId.trim();
   if (trimmedId.length === 0) {
     return false;
   }
   let changed: boolean = false;
   for (let i: number = 0; i < active.length; i++) {
     const item: SessionSummary = active[i];
-    if (item.id !== trimmedId) {
+    if (!matchesSessionIdentity(item, trimmedId, normalizedHostId)) {
       continue;
     }
     if (nextActivity !== undefined) {
@@ -1581,6 +1994,473 @@ export function applyRealtimeSessionActivityPatch(
     }
   }
   return changed;
+}
+
+function createEmptyRealtimeStamp(): RealtimeSessionStamp {
+  return {
+    lifecycleSeq: 0,
+    lifecycleTimeMs: 0,
+    activitySeq: 0,
+    activityTimeMs: 0,
+    activityMainTurnOnly: false,
+    pendingSeq: 0,
+    pendingTimeMs: 0,
+    outcomeSeq: 0,
+    outcomeTimeMs: 0,
+    titleSeq: 0,
+    titleTimeMs: 0,
+    lastPromptSeq: 0,
+    lastPromptTimeMs: 0,
+    updatedAtSeq: 0,
+    updatedAtTimeMs: 0
+  };
+}
+
+function canAdvanceFieldTime(prevTimeMs: number, incomingTimeMs: number): boolean {
+  return incomingTimeMs === 0 || prevTimeMs === 0 || incomingTimeMs >= prevTimeMs;
+}
+
+function doesFieldStampWin(
+  fieldSeq: number,
+  fieldTimeMs: number,
+  startRealtimeSeq: number,
+  restTimeMs: number,
+  allowEqualTime: boolean = false
+): boolean {
+  if (fieldSeq <= 0) {
+    return false;
+  }
+  if (fieldSeq > startRealtimeSeq) {
+    return true;
+  }
+  if (fieldTimeMs <= 0 || restTimeMs <= 0) {
+    return false;
+  }
+  return allowEqualTime ? fieldTimeMs >= restTimeMs : fieldTimeMs > restTimeMs;
+}
+
+export class SidebarRealtimeTracker {
+  private seq: number = 0;
+  private readonly stamps: Map<string, RealtimeSessionStamp> = new Map<string, RealtimeSessionStamp>();
+
+  getSeq(): number {
+    return this.seq;
+  }
+
+  clear(): void {
+    this.stamps.clear();
+  }
+
+  clearHost(hostId?: string): void {
+    if (hostId === undefined) {
+      this.stamps.clear();
+      return;
+    }
+    const prefix: string = `${hostId.trim()}#`;
+    const toRemove: string[] = [];
+    this.stamps.forEach((_: RealtimeSessionStamp, key: string): void => {
+      if (key.startsWith(prefix)) {
+        toRemove.push(key);
+      }
+    });
+    for (let i: number = 0; i < toRemove.length; i++) {
+      this.stamps.delete(toRemove[i]);
+    }
+  }
+
+  private getOrCreateStamp(key: string): RealtimeSessionStamp {
+    const existing: RealtimeSessionStamp | undefined = this.stamps.get(key);
+    const stamp: RealtimeSessionStamp = existing !== undefined ? existing : createEmptyRealtimeStamp();
+    this.stamps.delete(key);
+    this.stamps.set(key, stamp);
+    if (this.stamps.size > REALTIME_STAMP_LIMIT) {
+      const oldest = this.stamps.keys().next();
+      if (!oldest.done) {
+        this.stamps.delete(oldest.value);
+      }
+    }
+    return stamp;
+  }
+
+  private lookupStrict(item: SessionSummary): RealtimeSessionStamp | undefined {
+    if (this.stamps.size === 0 || item.id.trim().length === 0) {
+      return undefined;
+    }
+    return this.stamps.get(composeSessionIdentityKey(item.hostId, item.id));
+  }
+
+  recordActivityPatch(
+    sessionId: string,
+    hostId: string,
+    eventCreatedAt: string,
+    nextActivity?: SessionActivity,
+    nextPending?: PendingInteractionKind,
+    lastTurnOutcome?: TurnOutcome,
+    mainTurnOnly: boolean = true
+  ): void {
+    const trimmedId: string = sessionId.trim();
+    if (trimmedId.length === 0) {
+      return;
+    }
+    const key: string = composeSessionIdentityKey(hostId, trimmedId);
+    const stamp: RealtimeSessionStamp = this.getOrCreateStamp(key);
+    const timeMs: number = parseSessionTimestampMs(eventCreatedAt);
+    this.seq += 1;
+
+    if (nextActivity !== undefined && canAdvanceFieldTime(stamp.activityTimeMs, timeMs)) {
+      const keepBackground: boolean = mainTurnOnly && nextActivity === 'idle' && stamp.activity === 'background';
+      if (!keepBackground) {
+        stamp.activity = nextActivity;
+        stamp.activitySeq = this.seq;
+        stamp.activityTimeMs = timeMs > 0 ? timeMs : stamp.activityTimeMs;
+        stamp.activityMainTurnOnly = mainTurnOnly;
+      }
+    }
+    if (nextPending !== undefined && canAdvanceFieldTime(stamp.pendingTimeMs, timeMs)) {
+      stamp.pendingInteraction = nextPending;
+      stamp.pendingSeq = this.seq;
+      stamp.pendingTimeMs = timeMs > 0 ? timeMs : stamp.pendingTimeMs;
+    }
+    if (lastTurnOutcome !== undefined && canAdvanceFieldTime(stamp.outcomeTimeMs, timeMs)) {
+      stamp.lastTurnOutcome = lastTurnOutcome;
+      stamp.outcomeSeq = this.seq;
+      stamp.outcomeTimeMs = timeMs > 0 ? timeMs : stamp.outcomeTimeMs;
+    }
+  }
+
+  recordSessionEvent(
+    change: SessionGlobalChange,
+    incoming: SessionSummary,
+    options?: RealtimeSessionChangeOptions
+  ): void {
+    const trimmedId: string = incoming.id.trim();
+    if (trimmedId.length === 0) {
+      return;
+    }
+    const effectiveHostId: string | undefined = resolveSessionEventHostId(incoming.hostId, options?.sourceHostId);
+    if (effectiveHostId === undefined) {
+      return;
+    }
+    const key: string = composeSessionIdentityKey(effectiveHostId, trimmedId);
+    const stamp: RealtimeSessionStamp = this.getOrCreateStamp(key);
+    const eventCreatedAt: string = (options?.eventCreatedAt ?? '').trim();
+    const timeMs: number = parseSessionTimestampMs(eventCreatedAt || incoming.updatedAt || incoming.archivedAt);
+    const updateKind: SessionUpdateKind | undefined = options?.updateKind;
+    this.seq += 1;
+
+    if (change === 'deleted') {
+      if (canAdvanceFieldTime(stamp.lifecycleTimeMs, timeMs)) {
+        stamp.lifecycleSeq = this.seq;
+        stamp.lifecycleTimeMs = timeMs > 0 ? timeMs : stamp.lifecycleTimeMs;
+        stamp.removed = true;
+        stamp.archived = false;
+      }
+      return;
+    }
+
+    if (change === 'archived' || (change === 'updated' && updateKind === undefined && incoming.archived)) {
+      if (canAdvanceFieldTime(stamp.lifecycleTimeMs, timeMs)) {
+        stamp.lifecycleSeq = this.seq;
+        stamp.lifecycleTimeMs = timeMs > 0 ? timeMs : stamp.lifecycleTimeMs;
+        stamp.removed = false;
+        stamp.archived = true;
+        const archivedAt: string = incoming.archivedAt || eventCreatedAt;
+        if (archivedAt.length > 0) {
+          stamp.archivedAt = archivedAt;
+        }
+      }
+      if (canAdvanceFieldTime(stamp.activityTimeMs, timeMs)) {
+        stamp.activity = 'idle';
+        stamp.activitySeq = this.seq;
+        stamp.activityTimeMs = timeMs > 0 ? timeMs : stamp.activityTimeMs;
+        stamp.activityMainTurnOnly = false;
+      }
+      if (canAdvanceFieldTime(stamp.pendingTimeMs, timeMs)) {
+        stamp.pendingInteraction = 'none';
+        stamp.pendingSeq = this.seq;
+        stamp.pendingTimeMs = timeMs > 0 ? timeMs : stamp.pendingTimeMs;
+      }
+      if (incoming.title.trim().length > 0 && canAdvanceFieldTime(stamp.titleTimeMs, timeMs)) {
+        stamp.title = incoming.title;
+        stamp.titleSeq = this.seq;
+        stamp.titleTimeMs = timeMs > 0 ? timeMs : stamp.titleTimeMs;
+      }
+      return;
+    }
+
+    if (change === 'created' || change === 'restored') {
+      if (canAdvanceFieldTime(stamp.lifecycleTimeMs, timeMs)) {
+        stamp.lifecycleSeq = this.seq;
+        stamp.lifecycleTimeMs = timeMs > 0 ? timeMs : stamp.lifecycleTimeMs;
+        stamp.removed = false;
+        stamp.archived = false;
+        stamp.archivedAt = '';
+      }
+      const hasFullWorkPayload: boolean = change === 'created' ||
+        incoming.activityReported === true ||
+        incoming.pendingInteractionReported === true ||
+        incoming.activity !== 'idle' ||
+        incoming.pendingInteraction !== 'none' ||
+        incoming.createdAt.length > 0 ||
+        incoming.cwd.length > 0;
+      if (hasFullWorkPayload) {
+        if (incoming.activityReported !== false && canAdvanceFieldTime(stamp.activityTimeMs, timeMs)) {
+          stamp.activity = incoming.activity;
+          stamp.activitySeq = this.seq;
+          stamp.activityTimeMs = timeMs > 0 ? timeMs : stamp.activityTimeMs;
+          stamp.activityMainTurnOnly = false;
+        }
+        if (incoming.pendingInteractionReported !== false && canAdvanceFieldTime(stamp.pendingTimeMs, timeMs)) {
+          stamp.pendingInteraction = incoming.pendingInteraction;
+          stamp.pendingSeq = this.seq;
+          stamp.pendingTimeMs = timeMs > 0 ? timeMs : stamp.pendingTimeMs;
+        }
+        if (incoming.lastTurnOutcome !== undefined && canAdvanceFieldTime(stamp.outcomeTimeMs, timeMs)) {
+          stamp.lastTurnOutcome = incoming.lastTurnOutcome;
+          stamp.outcomeSeq = this.seq;
+          stamp.outcomeTimeMs = timeMs > 0 ? timeMs : stamp.outcomeTimeMs;
+        }
+      }
+      if (incoming.title.trim().length > 0 && canAdvanceFieldTime(stamp.titleTimeMs, timeMs)) {
+        stamp.title = incoming.title;
+        stamp.titleSeq = this.seq;
+        stamp.titleTimeMs = timeMs > 0 ? timeMs : stamp.titleTimeMs;
+      }
+      if (incoming.lastPrompt.length > 0 && canAdvanceFieldTime(stamp.lastPromptTimeMs, timeMs)) {
+        stamp.lastPrompt = incoming.lastPrompt;
+        stamp.lastPromptSeq = this.seq;
+        stamp.lastPromptTimeMs = timeMs > 0 ? timeMs : stamp.lastPromptTimeMs;
+      }
+      if (incoming.updatedAt.length > 0 && canAdvanceFieldTime(stamp.updatedAtTimeMs, timeMs)) {
+        stamp.updatedAt = incoming.updatedAt;
+        stamp.updatedAtSeq = this.seq;
+        stamp.updatedAtTimeMs = parseSessionTimestampMs(incoming.updatedAt) || timeMs;
+      }
+      return;
+    }
+
+    if (updateKind === 'meta') {
+      let metaStamped: boolean = false;
+      const applyTitle: boolean = options?.titleChanged === true ||
+        (options?.titleChanged === undefined && incoming.title.trim().length > 0);
+      if (applyTitle && canAdvanceFieldTime(stamp.titleTimeMs, timeMs)) {
+        stamp.title = incoming.title;
+        stamp.titleSeq = this.seq;
+        stamp.titleTimeMs = timeMs > 0 ? timeMs : stamp.titleTimeMs;
+        metaStamped = true;
+      }
+      const applyLastPrompt: boolean = options?.lastPromptChanged === true ||
+        (options?.lastPromptChanged === undefined && incoming.lastPrompt.length > 0);
+      if (applyLastPrompt && canAdvanceFieldTime(stamp.lastPromptTimeMs, timeMs)) {
+        stamp.lastPrompt = incoming.lastPrompt;
+        stamp.lastPromptSeq = this.seq;
+        stamp.lastPromptTimeMs = timeMs > 0 ? timeMs : stamp.lastPromptTimeMs;
+        metaStamped = true;
+      }
+      if (metaStamped && incoming.updatedAt.length > 0 && canAdvanceFieldTime(stamp.updatedAtTimeMs, timeMs)) {
+        stamp.updatedAt = incoming.updatedAt;
+        stamp.updatedAtSeq = this.seq;
+        stamp.updatedAtTimeMs = parseSessionTimestampMs(incoming.updatedAt) || timeMs;
+      }
+      return;
+    }
+
+    if (updateKind === 'work') {
+      let workStamped: boolean = false;
+      if (incoming.activityReported !== false && canAdvanceFieldTime(stamp.activityTimeMs, timeMs)) {
+        stamp.activity = incoming.activity;
+        stamp.activitySeq = this.seq;
+        stamp.activityTimeMs = timeMs > 0 ? timeMs : stamp.activityTimeMs;
+        stamp.activityMainTurnOnly = false;
+        workStamped = true;
+      }
+      if (incoming.pendingInteractionReported !== false && canAdvanceFieldTime(stamp.pendingTimeMs, timeMs)) {
+        stamp.pendingInteraction = incoming.pendingInteraction;
+        stamp.pendingSeq = this.seq;
+        stamp.pendingTimeMs = timeMs > 0 ? timeMs : stamp.pendingTimeMs;
+        workStamped = true;
+      }
+      if (incoming.lastTurnOutcome !== undefined && canAdvanceFieldTime(stamp.outcomeTimeMs, timeMs)) {
+        stamp.lastTurnOutcome = incoming.lastTurnOutcome;
+        stamp.outcomeSeq = this.seq;
+        stamp.outcomeTimeMs = timeMs > 0 ? timeMs : stamp.outcomeTimeMs;
+        workStamped = true;
+      }
+      if (workStamped && incoming.updatedAt.length > 0 && canAdvanceFieldTime(stamp.updatedAtTimeMs, timeMs)) {
+        stamp.updatedAt = incoming.updatedAt;
+        stamp.updatedAtSeq = this.seq;
+        stamp.updatedAtTimeMs = parseSessionTimestampMs(incoming.updatedAt) || timeMs;
+      }
+      return;
+    }
+
+    if (canAdvanceFieldTime(stamp.lifecycleTimeMs, timeMs)) {
+      stamp.lifecycleSeq = this.seq;
+      stamp.lifecycleTimeMs = timeMs > 0 ? timeMs : stamp.lifecycleTimeMs;
+      stamp.removed = false;
+      stamp.archived = false;
+    }
+    if (incoming.activityReported !== false && canAdvanceFieldTime(stamp.activityTimeMs, timeMs)) {
+      stamp.activity = incoming.activity;
+      stamp.activitySeq = this.seq;
+      stamp.activityTimeMs = timeMs > 0 ? timeMs : stamp.activityTimeMs;
+      stamp.activityMainTurnOnly = false;
+    }
+    if (incoming.pendingInteractionReported !== false && canAdvanceFieldTime(stamp.pendingTimeMs, timeMs)) {
+      stamp.pendingInteraction = incoming.pendingInteraction;
+      stamp.pendingSeq = this.seq;
+      stamp.pendingTimeMs = timeMs > 0 ? timeMs : stamp.pendingTimeMs;
+    }
+    if (incoming.lastTurnOutcome !== undefined && canAdvanceFieldTime(stamp.outcomeTimeMs, timeMs)) {
+      stamp.lastTurnOutcome = incoming.lastTurnOutcome;
+      stamp.outcomeSeq = this.seq;
+      stamp.outcomeTimeMs = timeMs > 0 ? timeMs : stamp.outcomeTimeMs;
+    }
+    if (incoming.title.trim().length > 0 && canAdvanceFieldTime(stamp.titleTimeMs, timeMs)) {
+      stamp.title = incoming.title;
+      stamp.titleSeq = this.seq;
+      stamp.titleTimeMs = timeMs > 0 ? timeMs : stamp.titleTimeMs;
+    }
+    if (incoming.lastPrompt.length > 0 && canAdvanceFieldTime(stamp.lastPromptTimeMs, timeMs)) {
+      stamp.lastPrompt = incoming.lastPrompt;
+      stamp.lastPromptSeq = this.seq;
+      stamp.lastPromptTimeMs = timeMs > 0 ? timeMs : stamp.lastPromptTimeMs;
+    }
+    if (incoming.updatedAt.length > 0 && canAdvanceFieldTime(stamp.updatedAtTimeMs, timeMs)) {
+      stamp.updatedAt = incoming.updatedAt;
+      stamp.updatedAtSeq = this.seq;
+      stamp.updatedAtTimeMs = parseSessionTimestampMs(incoming.updatedAt) || timeMs;
+    }
+  }
+
+  hasRealtimeStamp(item: SessionSummary): boolean {
+    return this.lookupStrict(item) !== undefined;
+  }
+
+  isFilteredOutForTab(item: SessionSummary, tab: SessionFilterTab, startRealtimeSeq: number): boolean {
+    const stamp: RealtimeSessionStamp | undefined = this.lookupStrict(item);
+    if (stamp === undefined || stamp.lifecycleSeq <= 0) {
+      return false;
+    }
+    const restTimeMs: number = tab === 'done'
+      ? Math.max(parseSessionTimestampMs(item.updatedAt), parseSessionTimestampMs(item.archivedAt))
+      : parseSessionTimestampMs(item.updatedAt);
+    if (stamp.removed === true &&
+      doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+      return true;
+    }
+    if (!doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+      return false;
+    }
+    return tab === 'done' ? stamp.archived === false : stamp.archived === true;
+  }
+
+  reconcileActive(items: SessionSummary[], startRealtimeSeq: number): SessionSummary[] {
+    if (this.stamps.size === 0) {
+      return items;
+    }
+    const reconciled: SessionSummary[] = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const item: SessionSummary = items[i];
+      const stamp: RealtimeSessionStamp | undefined = this.lookupStrict(item);
+      if (stamp === undefined) {
+        reconciled.push(item);
+        continue;
+      }
+      const restTimeMs: number = parseSessionTimestampMs(item.updatedAt);
+      if (stamp.removed === true &&
+        doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        continue;
+      }
+      if (stamp.archived === true &&
+        doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        continue;
+      }
+      if (stamp.activity !== undefined &&
+        doesFieldStampWin(stamp.activitySeq, stamp.activityTimeMs, startRealtimeSeq, restTimeMs, false)) {
+        if (stamp.activityMainTurnOnly) {
+          const shouldApply: boolean = stamp.activity === 'turn'
+            ? item.activity === 'idle'
+            : (stamp.activity === 'idle' ? item.activity === 'turn' : item.activity !== stamp.activity);
+          if (shouldApply) {
+            item.activity = stamp.activity;
+          }
+        } else {
+          item.activity = stamp.activity;
+        }
+      }
+      if (stamp.pendingInteraction !== undefined &&
+        doesFieldStampWin(stamp.pendingSeq, stamp.pendingTimeMs, startRealtimeSeq, restTimeMs, false)) {
+        item.pendingInteraction = stamp.pendingInteraction;
+      }
+      if (stamp.lastTurnOutcome !== undefined &&
+        doesFieldStampWin(stamp.outcomeSeq, stamp.outcomeTimeMs, startRealtimeSeq, restTimeMs, false)) {
+        item.lastTurnOutcome = stamp.lastTurnOutcome;
+      }
+      if (stamp.title !== undefined &&
+        doesFieldStampWin(stamp.titleSeq, stamp.titleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        item.title = stamp.title;
+      }
+      if (stamp.lastPrompt !== undefined &&
+        doesFieldStampWin(stamp.lastPromptSeq, stamp.lastPromptTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        item.lastPrompt = stamp.lastPrompt;
+      }
+      if (stamp.updatedAt !== undefined && stamp.updatedAt.length > 0 &&
+        doesFieldStampWin(stamp.updatedAtSeq, stamp.updatedAtTimeMs, startRealtimeSeq, restTimeMs, false) &&
+        shouldAdvanceTimestamp(item.updatedAt, stamp.updatedAt)) {
+        item.updatedAt = stamp.updatedAt;
+      }
+      reconciled.push(item);
+    }
+    return reconciled;
+  }
+
+  reconcileArchived(items: SessionSummary[], startRealtimeSeq: number): SessionSummary[] {
+    if (this.stamps.size === 0) {
+      return items;
+    }
+    const reconciled: SessionSummary[] = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const item: SessionSummary = items[i];
+      const stamp: RealtimeSessionStamp | undefined = this.lookupStrict(item);
+      if (stamp === undefined) {
+        reconciled.push(item);
+        continue;
+      }
+      const restTimeMs: number = Math.max(
+        parseSessionTimestampMs(item.updatedAt),
+        parseSessionTimestampMs(item.archivedAt)
+      );
+      if (stamp.removed === true &&
+        doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        continue;
+      }
+      if (stamp.archived === false &&
+        doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        continue;
+      }
+      if (stamp.archived === true && stamp.archivedAt !== undefined && stamp.archivedAt.length > 0 &&
+        item.archivedAt.length === 0 &&
+        doesFieldStampWin(stamp.lifecycleSeq, stamp.lifecycleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        item.archivedAt = stamp.archivedAt;
+      }
+      if (stamp.title !== undefined &&
+        doesFieldStampWin(stamp.titleSeq, stamp.titleTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        item.title = stamp.title;
+      }
+      if (stamp.lastPrompt !== undefined &&
+        doesFieldStampWin(stamp.lastPromptSeq, stamp.lastPromptTimeMs, startRealtimeSeq, restTimeMs, true)) {
+        item.lastPrompt = stamp.lastPrompt;
+      }
+      if (stamp.updatedAt !== undefined && stamp.updatedAt.length > 0 &&
+        doesFieldStampWin(stamp.updatedAtSeq, stamp.updatedAtTimeMs, startRealtimeSeq, restTimeMs, false) &&
+        shouldAdvanceTimestamp(item.updatedAt, stamp.updatedAt)) {
+        item.updatedAt = stamp.updatedAt;
+      }
+      reconciled.push(item);
+    }
+    return reconciled;
+  }
 }
 
 export function formatRelativeTime(isoText: string): string {

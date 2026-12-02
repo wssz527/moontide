@@ -62,7 +62,7 @@ export struct ActiveComputerCard {
 
   private toneBadgeLabel(): string {
     if (this.tone === 'sleeping' || this.health === ConnectionHealthState.HOST_SLEEPING) {
-      return 'HTTP 504 休眠';
+      return '已休眠';
     }
     if (this.tone === 'offline') {
       return '离线';

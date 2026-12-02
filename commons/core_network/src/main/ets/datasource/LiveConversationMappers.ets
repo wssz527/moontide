@@ -127,6 +127,7 @@ import {
   getString,
   getStringArray,
   getStringRecord,
+  hasKey,
   JsonList,
   parseJsonMap,
   stringifyJson,
@@ -154,11 +155,18 @@ export function toTurnOutcome(raw: string): TurnOutcome | undefined {
   if (raw === 'completed' || raw === 'interrupted' || raw === 'failed') {
     return raw;
   }
+  if (raw === 'aborted' || raw === 'cancelled') {
+    return 'interrupted';
+  }
   return undefined;
 }
 
 export function toTurnStatus(raw: string): TurnStatus {
-  return raw === 'ended' ? 'ended' : 'running';
+  if (raw === 'ended' || raw === 'completed' || raw === 'failed' ||
+    raw === 'interrupted' || raw === 'aborted' || raw === 'cancelled') {
+    return 'ended';
+  }
+  return 'running';
 }
 
 export function toTurnKind(raw: string): TurnKind {
@@ -532,7 +540,9 @@ export function decodeTurnItemState(raw: JsonRaw): TurnItemState {
   item.outcome = toTurnOutcome(getString(m, 'outcome'));
   item.createdAt = getString(m, 'created_at');
   item.debug = decodeItemDebugInfo(getMap(m, 'debug'));
-  item.text = getString(m, 'text');
+  const text: string | undefined = getOptionalString(m, 'text');
+  item.text = text ?? '';
+  item.textPresent = text !== undefined;
   item.promptIds = getStringArray(m, 'prompt_ids');
   const placementRaw: string | undefined = getOptionalString(m, 'placement');
   if (placementRaw !== undefined) {
@@ -578,13 +588,17 @@ export function decodeTurnItemState(raw: JsonRaw): TurnItemState {
   item.durationMs = getOptionalNumber(m, 'duration_ms');
   item.toolName = getString(m, 'name') || getString(m, 'tool_name');
   item.stage = toToolCallStage(getString(m, 'stage'));
-  item.inputText = getString(m, 'input_text');
+  const inputText: string | undefined = getOptionalString(m, 'input_text');
+  item.inputText = inputText ?? '';
+  item.inputTextPresent = inputText !== undefined;
   item.inputRawJson = getRawJsonString(m, 'input') ?? '';
   item.displayRawJson = getRawJsonString(m, 'display') ?? '';
   const displayRaw: JsonRaw = getRaw(m, 'display');
   item.displayKind = readSmartUiDisplayKind(item.displayRawJson);
   item.planReview = decodePlanReviewDisplay(displayRaw);
-  item.output = getString(m, 'output');
+  const output: string | undefined = getOptionalString(m, 'output');
+  item.output = output ?? '';
+  item.outputPresent = output !== undefined;
   item.media = decodeToolCallMediaList(getList(m, 'media'));
   item.error = getString(m, 'error');
   item.note = getString(m, 'note');
@@ -720,6 +734,9 @@ function decodeLegacyTranscriptFrame(raw: JsonRaw, stepIndex: number): TurnItemS
   item.stepIndex = stepIndex;
   item.status = 'ended';
   item.text = getString(frame, 'text');
+  item.textPresent = hasKey(frame, 'text');
+  item.inputTextPresent = hasKey(frame, 'input_text') || hasKey(frame, 'inputText');
+  item.outputPresent = hasKey(frame, 'output');
   if (kind === 'text') {
     item.type = getString(frame, 'role') === 'user' ? 'user_message' : 'assistant_message';
     applyComposerMetadata(item, frame);
@@ -886,7 +903,9 @@ export function decodeLegacyTranscriptPage(raw: JsonRaw): AgentTurnsPage {
   const turns: ConversationTurnState[] = [];
   for (let i: number = 0; i < entries.length; i++) {
     const entry: JsonMap | undefined = asJsonMap(entries[i]);
-    const rawTurnNum: number | undefined = getOptionalNumber(entry, 'turnId') ?? getOptionalNumber(entry, 'turn_id');
+  const rawTurnNum: number | undefined = getOptionalNumber(entry, 'turnId') ?? getOptionalNumber(entry, 'turn_id') ??
+    (/^t\d+$/.test(getString(entry, 'turn_id') || getString(entry, 'turnId'))
+      ? Number((getString(entry, 'turn_id') || getString(entry, 'turnId')).slice(1)) : undefined);
     const turnId: string = getString(entry, 'turn_id') || getString(entry, 'turnId') ||
       (rawTurnNum !== undefined ? `t${rawTurnNum}` : '');
     if (getString(entry, 'kind') !== 'turn' || turnId.length === 0) {
@@ -895,7 +914,9 @@ export function decodeLegacyTranscriptPage(raw: JsonRaw): AgentTurnsPage {
     const state: string = getString(entry, 'state');
     const turn: ConversationTurnState = new ConversationTurnState();
     turn.turnId = turnId;
+    turn.kind = 'agent';
     turn.ordinal = getNumber(entry, 'ordinal');
+    turn.turnNumber = rawTurnNum;
     turn.status = state === 'running' || state === 'queued' ? 'running' : 'ended';
     turn.outcome = state === 'cancelled' ? 'interrupted' : toTurnOutcome(state);
     turn.startedAt = getString(entry, 'started_at') || getString(entry, 'startedAt');
@@ -1624,7 +1645,7 @@ export function decodeGlobalConfigSnapshot(raw: JsonRaw): GlobalConfigSnapshot {
   let secondaryModel: ConfigSecondaryModelSetting | undefined = undefined;
   if (secMap !== undefined) {
     secondaryModel = {
-      defaultModel: getOptionalString(secMap, 'default_model'),
+      defaultModel: getOptionalString(secMap, 'defaultModel') ?? getOptionalString(secMap, 'default_model'),
       models: getStringRecord(secMap, 'models')
     };
   }
@@ -1934,6 +1955,7 @@ export function decodeMcpServerConfig(raw: JsonRaw): McpServerConfig {
     cwd: getOptionalString(m, 'cwd'),
     executor: executor,
     environmentId: getOptionalString(m, 'environment_id'),
+    runtimeId: getOptionalString(m, 'runtime_id'),
     enabled: getOptionalBoolean(m, 'enabled'),
     deferred: getOptionalBoolean(m, 'deferred'),
     startupTimeoutMs: getOptionalNumber(m, 'startup_timeout_ms'),

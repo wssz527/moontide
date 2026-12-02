@@ -359,3 +359,20 @@ test('independent quote and attachment comments use the desktop format and read 
   assert.deepEqual(parseQuoteRefs(file).map(({ fullText, source, comment }) => [fullText, source, comment]),
     [['docs/api.ets', 'docs/api.ets', '核对这项']]);
 });
+
+
+test('ordinary injected progress and unknown notices do not claim background task completion', () => {
+  const wire = (category, type) => `<notification category="${category}" type="${type}">正在核对报告</notification>`;
+  const rows = buildRows('chat', ['progress.update', 'future.notice', 'task.completed', 'task.failed'].map((type, ordinal) => {
+    const message = Object.assign(new TurnItemState(), {
+      type: 'user_message', itemId: type, status: 'ended', text: wire(ordinal === 0 ? 'progress' : 'task', type)
+    });
+    return Object.assign(new ConversationTurnState(), { turnId: `${ordinal}`, ordinal, status: 'ended', items: [message] });
+  }));
+  assert.deepEqual(rows.map((row) => [row.kind, row.noticeTitle, row.severity, row.text]), [
+    ['notification', '进度更新', 'info', '正在核对报告'],
+    ['notification', '通知', 'info', '正在核对报告'],
+    ['notification', '后台任务已完成', 'info', '正在核对报告'],
+    ['notification', '后台任务失败', 'error', '正在核对报告']
+  ]);
+});

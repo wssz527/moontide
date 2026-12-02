@@ -31,6 +31,7 @@ import {
   RemoteApiError,
   RemoteSourceSnapshot,
   SessionActivity,
+  SessionListQuery,
   SessionListResponse,
   SessionSummary,
   SettingsSectionAnchor,
@@ -60,7 +61,6 @@ import {
   canMoveWorkspace,
   CompletedGroupMode,
   CompletedTimeBucketGroup,
-  composeSessionIdentityKey,
   composeWorkspaceIdentityKey,
   composeWorkspaceScopeKey,
   containsId,
@@ -69,21 +69,29 @@ import {
   findDeviceById,
   isSessionPinned,
   isSessionRunning,
+  matchesSessionIdentity,
   mergeCompletedTimeBucketGroups,
+  mergeSessionPages,
   mergeSidebarRows,
   moveWorkspaceInOrder,
   nextPinnedWorkspaceIds,
   pickFriendlyDeviceName,
   ProjectSessionGroup,
+  RealtimeSessionChangeOptions,
   RealtimeSessionListsResult,
+  refreshSessionPagesToDepth,
   reorderWorkspaceByIdentity,
   resolveDeviceTone,
+  resolveSessionEventHostId,
   SessionFilterTab,
   SessionTargetOption,
   sessionListQuery,
   shouldBackfillDeviceName,
+  SIDEBAR_SESSION_PAGE_SIZE,
   SidebarListRow,
   SidebarPageAppendResult,
+  SidebarRealtimeTracker,
+  SidebarSessionRefreshResult,
   SidebarSheetSlot,
   workspaceNameFor,
   withPinnedSession,
@@ -186,37 +194,25 @@ function leafRemoteDirectoryName(rawPath: string): string {
   return normalized;
 }
 
-interface RealtimeSessionStamp {
-  seq: number;
-  removed: boolean;
-  archived: boolean;
-  activity?: SessionActivity;
-  pendingInteraction?: PendingInteractionKind;
-  lastTurnOutcome?: TurnOutcome;
-}
-
-interface ActiveSessionsFetchResult {
-  items: SessionSummary[];
-  hasMore: boolean;
-  nextPageToken: string;
-}
-
 class SidebarRealtimeWsListener implements WsEventListener {
-  private readonly handler: (frame: WsServerFrame) => void;
-  private readonly reconnectHandler: () => void;
+  private readonly handler: (frame: WsServerFrame, sourceHostId?: string) => void;
+  private readonly reconnectHandler: (sourceHostId?: string) => void;
 
-  constructor(handler: (frame: WsServerFrame) => void, reconnectHandler: () => void) {
+  constructor(
+    handler: (frame: WsServerFrame, sourceHostId?: string) => void,
+    reconnectHandler: (sourceHostId?: string) => void
+  ) {
     this.handler = handler;
     this.reconnectHandler = reconnectHandler;
   }
 
-  onFrame(frame: WsServerFrame): void {
-    this.handler(frame);
+  onFrame(frame: WsServerFrame, sourceHostId?: string): void {
+    this.handler(frame, sourceHostId);
   }
 
-  onConnectionReady(_generation: number, reconnected: boolean): void {
+  onConnectionReady(_generation: number, reconnected: boolean, sourceHostId?: string): void {
     if (reconnected) {
-      this.reconnectHandler();
+      this.reconnectHandler(sourceHostId);
     }
   }
 }
@@ -320,11 +316,12 @@ export struct DevicesSidebarPanel {
   private drawerMotionAt: number = 0;
   private homeProbeSeq: number = 0;
   private readonly sidebarWsListener: WsEventListener = new SidebarRealtimeWsListener(
-    (frame: WsServerFrame): void => {
-      this.onRealtimeWsFrame(frame);
+    (frame: WsServerFrame, sourceHostId?: string): void => {
+      this.onRealtimeWsFrame(frame, sourceHostId);
     },
-    (): void => {
+    (sourceHostId?: string): void => {
       if (!this.disposed && !this.isSignedOut() && this.canQueryTarget()) {
+        this.realtimeTracker.clearHost(sourceHostId);
         this.pendingSessionsReload = true;
         this.scheduleReload();
       }
@@ -335,8 +332,10 @@ export struct DevicesSidebarPanel {
   private archivedToken: number = -1;
   private archivedLoadedToken: number = -1;
   private activeNextPageToken: string = '';
+  private activeLoadedPages: number = 1;
   private activeLoadMoreSeq: number = 0;
   private archivedNextPageToken: string = '';
+  private archivedLoadedPages: number = 1;
   private archivedLoadMoreSeq: number = 0;
   // 各切片各自的单调版本号：迟到的全量结果不能覆盖更晚发起的局部刷新结果。
   private devicesSeq: number = 0;
@@ -344,8 +343,7 @@ export struct DevicesSidebarPanel {
   private workspacesSeq: number = 0;
   private sessionsSeq: number = 0;
   private archivedSeq: number = 0;
-  private realtimeMutationSeq: number = 0;
-  private readonly realtimeSessionStamps: Map<string, RealtimeSessionStamp> = new Map<string, RealtimeSessionStamp>();
+  private readonly realtimeTracker: SidebarRealtimeTracker = new SidebarRealtimeTracker();
   private pickerRequestSeq: number = 0;
   private cachedTargetKey: string = '';
   private createdSessions: SessionSummary[] = [];
@@ -428,8 +426,14 @@ export struct DevicesSidebarPanel {
     this.archivedSessions = snapshot.archivedSessions.slice();
     this.activeHasMore = snapshot.activeHasMore;
     this.activeNextPageToken = snapshot.activeNextPageToken;
+    this.activeLoadedPages = snapshot.activeLoadedPages !== undefined && snapshot.activeLoadedPages > 0
+      ? Math.floor(snapshot.activeLoadedPages)
+      : Math.max(1, Math.ceil(snapshot.activeSessions.length / SIDEBAR_SESSION_PAGE_SIZE));
     this.archivedHasMore = snapshot.archivedHasMore;
     this.archivedNextPageToken = snapshot.archivedNextPageToken;
+    this.archivedLoadedPages = snapshot.archivedLoadedPages !== undefined && snapshot.archivedLoadedPages > 0
+      ? Math.floor(snapshot.archivedLoadedPages)
+      : Math.max(1, Math.ceil(snapshot.archivedSessions.length / SIDEBAR_SESSION_PAGE_SIZE));
     this.planLabel = snapshot.quota.planLabel;
     this.quotaStatusHint = snapshot.quota.quotaStatusHint;
     this.ratio5h = snapshot.quota.ratio5h;
@@ -458,8 +462,10 @@ export struct DevicesSidebarPanel {
       archivedSessions: this.archivedSessions.slice(),
       activeHasMore: this.activeHasMore,
       activeNextPageToken: this.activeNextPageToken,
+      activeLoadedPages: this.activeLoadedPages,
       archivedHasMore: this.archivedHasMore,
       archivedNextPageToken: this.archivedNextPageToken,
+      archivedLoadedPages: this.archivedLoadedPages,
       quota: {
         planLabel: this.planLabel,
         quotaStatusHint: this.quotaStatusHint,
@@ -501,96 +507,11 @@ export struct DevicesSidebarPanel {
     this.scheduleReload();
   }
 
-  private recordRealtimeStamp(
-    sessionId: string,
-    removed: boolean,
-    archived: boolean,
-    activity?: SessionActivity,
-    pendingInteraction?: PendingInteractionKind,
-    lastTurnOutcome?: TurnOutcome,
-    hostId: string = ''
-  ): void {
-    const trimmedId: string = sessionId.trim();
-    if (trimmedId.length === 0) {
-      return;
-    }
-    const stampKey: string = composeSessionIdentityKey(hostId, trimmedId);
-    const prev: RealtimeSessionStamp | undefined = this.realtimeSessionStamps.get(stampKey);
-    this.realtimeMutationSeq += 1;
-    this.realtimeSessionStamps.set(stampKey, {
-      seq: this.realtimeMutationSeq,
-      removed: removed,
-      archived: archived,
-      activity: activity !== undefined ? activity : prev?.activity,
-      pendingInteraction: pendingInteraction !== undefined ? pendingInteraction : prev?.pendingInteraction,
-      lastTurnOutcome: lastTurnOutcome !== undefined ? lastTurnOutcome : prev?.lastTurnOutcome
-    });
-  }
-
-  private lookupRealtimeStamp(item: SessionSummary): RealtimeSessionStamp | undefined {
-    const exact: RealtimeSessionStamp | undefined =
-      this.realtimeSessionStamps.get(composeSessionIdentityKey(item.hostId, item.id));
-    if (exact !== undefined) {
-      return exact;
-    }
-    if (item.hostId.trim().length > 0) {
-      return this.realtimeSessionStamps.get(composeSessionIdentityKey('', item.id));
-    }
-    return undefined;
-  }
-
-  private reconcileActiveWithRealtime(
-    items: SessionSummary[],
-    startRealtimeSeq: number,
-    pruneOlderStamps: boolean = true
-  ): SessionSummary[] {
-    if (this.realtimeSessionStamps.size === 0) {
-      return items;
-    }
-    const reconciled: SessionSummary[] = [];
-    for (let i: number = 0; i < items.length; i++) {
-      const item: SessionSummary = items[i];
-      const stamp: RealtimeSessionStamp | undefined = this.lookupRealtimeStamp(item);
-      if (stamp !== undefined && stamp.seq > startRealtimeSeq) {
-        if (stamp.removed || stamp.archived) {
-          continue;
-        }
-        if (stamp.activity !== undefined) {
-          item.activity = stamp.activity;
-        }
-        if (stamp.pendingInteraction !== undefined) {
-          item.pendingInteraction = stamp.pendingInteraction;
-        }
-        if (stamp.lastTurnOutcome !== undefined) {
-          item.lastTurnOutcome = stamp.lastTurnOutcome;
-        }
-      }
-      reconciled.push(item);
-    }
-    if (pruneOlderStamps) {
-      this.realtimeSessionStamps.forEach((stamp: RealtimeSessionStamp, key: string): void => {
-        if (stamp.seq <= startRealtimeSeq) {
-          this.realtimeSessionStamps.delete(key);
-        }
-      });
-    }
-    return reconciled;
-  }
-
-  private reconcileArchivedWithRealtime(items: SessionSummary[], startRealtimeSeq: number): SessionSummary[] {
-    if (this.realtimeSessionStamps.size === 0) {
-      return items;
-    }
-    return items.filter((item: SessionSummary): boolean => {
-      const stamp: RealtimeSessionStamp | undefined = this.lookupRealtimeStamp(item);
-      return stamp === undefined || stamp.seq <= startRealtimeSeq || (!stamp.removed && stamp.archived);
-    });
-  }
-
-  private onRealtimeWsFrame(frame: WsServerFrame): void {
+  private onRealtimeWsFrame(frame: WsServerFrame, sourceHostId?: string): void {
     if (this.disposed || this.isSignedOut() || !this.canQueryTarget()) {
       return;
     }
+    const channelHostId: string = (sourceHostId ?? '').trim();
     if (frame.type === 'agent') {
       const agentFrame: WsAgentFrame = frame;
       if (agentFrame.agentId !== 'main' || agentFrame.status === undefined) {
@@ -598,12 +519,22 @@ export struct DevicesSidebarPanel {
       }
       const nextActivity: SessionActivity = agentFrame.status === 'running' ? 'turn' : 'idle';
       const nextPending: PendingInteractionKind | undefined = agentFrame.status === 'running' ? undefined : 'none';
-      this.recordRealtimeStamp(agentFrame.sessionId, false, false, nextActivity, nextPending);
+      this.realtimeTracker.recordActivityPatch(
+        agentFrame.sessionId,
+        channelHostId,
+        agentFrame.eventCreatedAt,
+        nextActivity,
+        nextPending,
+        undefined,
+        true
+      );
       const changed: boolean = applyRealtimeSessionActivityPatch(
         this.activeSessions,
         agentFrame.sessionId,
         nextActivity,
-        nextPending
+        nextPending,
+        undefined,
+        channelHostId
       );
       if (changed) {
         this.setActiveSessions(this.activeSessions);
@@ -623,13 +554,22 @@ export struct DevicesSidebarPanel {
       const nextActivity: SessionActivity = turnFrame.type === 'turn.started' ? 'turn' : 'idle';
       const nextPending: PendingInteractionKind | undefined = turnFrame.type === 'turn.started' ? undefined : 'none';
       const nextOutcome: TurnOutcome | undefined = turnFrame.type === 'turn.ended' ? turnFrame.turn.outcome : undefined;
-      this.recordRealtimeStamp(turnFrame.sessionId, false, false, nextActivity, nextPending, nextOutcome);
+      this.realtimeTracker.recordActivityPatch(
+        turnFrame.sessionId,
+        channelHostId,
+        turnFrame.eventCreatedAt,
+        nextActivity,
+        nextPending,
+        nextOutcome,
+        true
+      );
       const changed: boolean = applyRealtimeSessionActivityPatch(
         this.activeSessions,
         turnFrame.sessionId,
         nextActivity,
         nextPending,
-        nextOutcome
+        nextOutcome,
+        channelHostId
       );
       if (changed) {
         this.setActiveSessions(this.activeSessions);
@@ -646,8 +586,23 @@ export struct DevicesSidebarPanel {
       const pendingKind: PendingInteractionKind = interactionFrame.interaction.status === 'pending'
         ? interactionFrame.interaction.kind
         : 'none';
-      this.recordRealtimeStamp(interactionFrame.sessionId, false, false, undefined, pendingKind);
-      if (applyRealtimeSessionActivityPatch(this.activeSessions, interactionFrame.sessionId, undefined, pendingKind)) {
+      this.realtimeTracker.recordActivityPatch(
+        interactionFrame.sessionId,
+        channelHostId,
+        interactionFrame.eventCreatedAt,
+        undefined,
+        pendingKind,
+        undefined,
+        true
+      );
+      if (applyRealtimeSessionActivityPatch(
+        this.activeSessions,
+        interactionFrame.sessionId,
+        undefined,
+        pendingKind,
+        undefined,
+        channelHostId
+      )) {
         this.setActiveSessions(this.activeSessions);
         this.refreshRows();
         this.saveSidebarCache();
@@ -662,19 +617,23 @@ export struct DevicesSidebarPanel {
     if (incoming.id.trim().length === 0) {
       return;
     }
-    this.recordRealtimeStamp(
-      incoming.id,
-      ev.change === 'deleted',
-      ev.change === 'archived' || (ev.change === 'updated' && incoming.archived),
-      incoming.activity,
-      incoming.pendingInteraction,
-      incoming.lastTurnOutcome,
-      incoming.hostId
-    );
-    if (ev.change === 'archived' || ev.change === 'deleted') {
+    const effectiveHostId: string | undefined = resolveSessionEventHostId(incoming.hostId, sourceHostId);
+    if (effectiveHostId === undefined) {
+      return;
+    }
+    const options: RealtimeSessionChangeOptions = {
+      updateKind: ev.updateKind,
+      titleChanged: ev.titleChanged,
+      lastPromptChanged: ev.lastPromptChanged,
+      eventCreatedAt: ev.eventCreatedAt,
+      sourceHostId: sourceHostId
+    };
+    this.realtimeTracker.recordSessionEvent(ev.change, incoming, options);
+    const removesActive: boolean = ev.change === 'archived' || ev.change === 'deleted' ||
+      (ev.change === 'updated' && ev.updateKind === undefined && incoming.archived);
+    if (removesActive) {
       this.createdSessions = this.createdSessions.filter((created: SessionSummary): boolean =>
-        created.id !== incoming.id ||
-        (incoming.hostId.length > 0 && created.hostId.length > 0 && created.hostId !== incoming.hostId));
+        !matchesSessionIdentity(created, incoming.id, effectiveHostId));
     }
     const archivedReady: boolean = this.archivedLoadedToken >= 0;
     const updated: RealtimeSessionListsResult = applyRealtimeSessionChange(
@@ -682,19 +641,25 @@ export struct DevicesSidebarPanel {
       this.archivedSessions,
       ev.change,
       incoming,
-      archivedReady
+      archivedReady,
+      options
     );
     if (!updated.changed) {
       return;
     }
     this.setActiveSessions(updated.active);
     this.archivedSessions = updated.archived;
-    if ((ev.change === 'archived' || ev.change === 'deleted') && this.focus.activeSessionId === incoming.id &&
-      (incoming.hostId.length === 0 || this.focus.activeHostId === incoming.hostId)) {
-      this.moveFocusOffArchivedSession(incoming.id);
-    } else if (this.focus.activeSessionId === incoming.id && incoming.title.trim().length > 0 &&
-      (incoming.hostId.length === 0 || this.focus.activeHostId === incoming.hostId)) {
-      this.focus.activeSessionTitle = incoming.title;
+    const matchesFocused: boolean = this.focus.activeSessionId === incoming.id &&
+      this.focus.activeHostId.trim() === effectiveHostId;
+    if (removesActive && matchesFocused) {
+      this.moveFocusOffArchivedSession(incoming.id, effectiveHostId);
+    } else if (matchesFocused) {
+      const shouldSyncTitle: boolean = ev.updateKind === 'meta'
+        ? (ev.titleChanged === true || (ev.titleChanged === undefined && incoming.title.trim().length > 0))
+        : (ev.updateKind !== 'work' && incoming.title.trim().length > 0);
+      if (shouldSyncTitle) {
+        this.focus.activeSessionTitle = incoming.title;
+      }
     }
     this.refreshRows();
     this.saveSidebarCache();
@@ -845,12 +810,14 @@ export struct DevicesSidebarPanel {
     this.archivedSessions = [];
     this.activeHasMore = false;
     this.activeNextPageToken = '';
+    this.activeLoadedPages = 1;
     this.activeLoadingMore = false;
     this.activeLoadMoreError = '';
     this.activeLoadMoreEmptyHint = false;
     this.activeLoadMoreSeq += 1;
     this.archivedHasMore = false;
     this.archivedNextPageToken = '';
+    this.archivedLoadedPages = 1;
     this.archivedLoadingMore = false;
     this.archivedLoadMoreError = '';
     this.archivedLoadMoreEmptyHint = false;
@@ -861,7 +828,7 @@ export struct DevicesSidebarPanel {
     this.archivedToken = -1;
     this.archivedLoadedToken = -1;
     this.archivedSeq = this.archivedSeq + 1;
-    this.realtimeSessionStamps.clear();
+    this.realtimeTracker.clear();
     this.archivedLoading = false;
     this.loading = true;
     if (clearAccountScoped) {
@@ -938,12 +905,12 @@ export struct DevicesSidebarPanel {
       return;
     }
     const token: number = this.loadToken;
-    const fetched: ActiveSessionsFetchResult | undefined = await this.fetchActiveSessions();
+    const fetched: SidebarSessionRefreshResult | undefined = await this.fetchActiveSessions(token);
     if (this.disposed || token !== this.loadToken) {
       return;
     }
     if (fetched !== undefined) {
-      this.applyActiveFirstPage(fetched);
+      this.applyActiveRefresh(fetched);
       this.refreshRows();
       this.saveSidebarCache();
     }
@@ -952,13 +919,14 @@ export struct DevicesSidebarPanel {
     }
   }
 
-  private applyActiveFirstPage(fetched: ActiveSessionsFetchResult): void {
+  private applyActiveRefresh(fetched: SidebarSessionRefreshResult): void {
     this.activeLoadMoreSeq += 1;
     this.activeLoadingMore = false;
     this.activeLoadMoreError = '';
     this.activeLoadMoreEmptyHint = false;
     this.activeHasMore = fetched.hasMore;
     this.activeNextPageToken = fetched.nextPageToken;
+    this.activeLoadedPages = Math.max(1, fetched.loadedPages);
     this.setActiveSessions(this.mergeCreatedSessions(fetched.items));
   }
 
@@ -977,17 +945,20 @@ export struct DevicesSidebarPanel {
       this.archivedSessions = [];
       this.activeHasMore = false;
       this.activeNextPageToken = '';
+      this.activeLoadedPages = 1;
       this.activeLoadingMore = false;
       this.activeLoadMoreError = '';
       this.activeLoadMoreEmptyHint = false;
       this.archivedHasMore = false;
       this.archivedNextPageToken = '';
+      this.archivedLoadedPages = 1;
       this.archivedLoadingMore = false;
       this.archivedLoadMoreError = '';
       this.archivedLoadMoreEmptyHint = false;
       this.archivedToken = -1;
       this.archivedLoadedToken = -1;
       this.archivedLoading = false;
+      this.realtimeTracker.clear();
       this.loading = false;
       this.refreshRows();
       return;
@@ -997,10 +968,10 @@ export struct DevicesSidebarPanel {
     const devicesTask: Promise<RcDevice[] | undefined> = this.fetchDevices();
     const hostsTask: Promise<SshHostItem[] | undefined> = this.fetchSshHosts();
     const workspacesTask: Promise<WorkspaceItem[] | undefined> = this.fetchWorkspaces();
-    const sessionsTask: Promise<ActiveSessionsFetchResult | undefined> = this.fetchActiveSessions();
+    const sessionsTask: Promise<SidebarSessionRefreshResult | undefined> = this.fetchActiveSessions(token);
 
     const workspaces: WorkspaceItem[] | undefined = await workspacesTask;
-    const sessionsPage: ActiveSessionsFetchResult | undefined = await sessionsTask;
+    const sessionsPage: SidebarSessionRefreshResult | undefined = await sessionsTask;
     if (this.disposed || token !== this.loadToken) {
       return;
     }
@@ -1008,7 +979,7 @@ export struct DevicesSidebarPanel {
       this.workspaces = workspaces;
     }
     if (sessionsPage !== undefined) {
-      this.applyActiveFirstPage(sessionsPage);
+      this.applyActiveRefresh(sessionsPage);
     }
     this.loading = false;
     this.refreshRows();
@@ -1115,25 +1086,37 @@ export struct DevicesSidebarPanel {
     }
   }
 
-  private async fetchActiveSessions(): Promise<ActiveSessionsFetchResult | undefined> {
+  private async fetchActiveSessions(token: number): Promise<SidebarSessionRefreshResult | undefined> {
     const seq: number = this.sessionsSeq + 1;
     this.sessionsSeq = seq;
-    const startRealtimeSeq: number = this.realtimeMutationSeq;
+    const startRealtimeSeq: number = this.realtimeTracker.getSeq();
     if (!this.canQueryTarget()) {
-      return { items: [], hasMore: false, nextPageToken: '' };
-    }
-    try {
-      const response: SessionListResponse = await this.dataSource().listSessions(sessionListQuery('active'));
-      if (seq !== this.sessionsSeq) {
-        return undefined;
-      }
-      const nextToken: string = (response.nextPageToken ?? '').trim();
-      const hasMore: boolean = response.hasMore && nextToken.length > 0;
       return {
-        items: this.reconcileActiveWithRealtime(response.items, startRealtimeSeq, true),
-        hasMore: hasMore,
-        nextPageToken: hasMore ? nextToken : ''
+        items: [],
+        hasMore: false,
+        nextPageToken: '',
+        loadedPages: 1,
+        preservedTailOnPartialFailure: false
       };
+    }
+    const ds: IRemoteDataSource = this.dataSource();
+    const query: SessionListQuery = sessionListQuery('active');
+    try {
+      return await refreshSessionPagesToDepth(
+        (): number => Math.max(1, this.activeLoadedPages),
+        this.activeSessions,
+        this.activeHasMore,
+        this.activeNextPageToken,
+        {
+          fetchFirstPage: (): Promise<SessionListResponse> => ds.listSessions(query),
+          fetchNextPage: (pageToken: string): Promise<SessionListResponse> => ds.loadMoreSessions(query, pageToken),
+          reconcilePage: (items: SessionSummary[]): SessionSummary[] =>
+            this.realtimeTracker.reconcileActive(items, startRealtimeSeq),
+          isCancelled: (): boolean => this.disposed || token !== this.loadToken || seq !== this.sessionsSeq
+        },
+        (item: SessionSummary): boolean => this.realtimeTracker.isFilteredOutForTab(item, 'active', startRealtimeSeq),
+        (item: SessionSummary): boolean => this.realtimeTracker.hasRealtimeStamp(item)
+      );
     } catch (_err) {
       // 保留缓存会话；504 时顶部横幅解释列表为何是旧的。
       return undefined;
@@ -1149,7 +1132,7 @@ export struct DevicesSidebarPanel {
     const seq: number = this.sessionsSeq;
     const moreSeq: number = this.activeLoadMoreSeq + 1;
     this.activeLoadMoreSeq = moreSeq;
-    const startRealtimeSeq: number = this.realtimeMutationSeq;
+    const startRealtimeSeq: number = this.realtimeTracker.getSeq();
     const pageToken: string = this.activeNextPageToken;
     const prevRowCount: number = this.rows.length;
     this.activeLoadingMore = true;
@@ -1164,7 +1147,7 @@ export struct DevicesSidebarPanel {
         moreSeq !== this.activeLoadMoreSeq || !this.canQueryTarget()) {
         return;
       }
-      const reconciled: SessionSummary[] = this.reconcileActiveWithRealtime(response.items, startRealtimeSeq, false);
+      const reconciled: SessionSummary[] = this.realtimeTracker.reconcileActive(response.items, startRealtimeSeq);
       const appended: SidebarPageAppendResult = applySessionPageAppend(
         this.activeSessions,
         reconciled,
@@ -1173,6 +1156,7 @@ export struct DevicesSidebarPanel {
       );
       this.activeHasMore = appended.hasMore;
       this.activeNextPageToken = appended.nextPageToken;
+      this.activeLoadedPages = Math.max(1, this.activeLoadedPages) + 1;
       this.setActiveSessions(this.mergeCreatedSessions(appended.sessions));
       this.refreshRows();
       if (appended.hasMore && (appended.addedCount === 0 || this.rows.length === prevRowCount)) {
@@ -1184,7 +1168,7 @@ export struct DevicesSidebarPanel {
         this.activeLoadMoreError = '加载更多失败，请重试';
       }
     } finally {
-      if (token === this.loadToken && seq === this.sessionsSeq && moreSeq === this.activeLoadMoreSeq) {
+      if (token === this.loadToken && moreSeq === this.activeLoadMoreSeq) {
         this.activeLoadingMore = false;
       }
     }
@@ -1201,24 +1185,37 @@ export struct DevicesSidebarPanel {
     const seq: number = this.archivedSeq + 1;
     this.archivedSeq = seq;
     this.archivedLoadMoreSeq += 1;
-    const startRealtimeSeq: number = this.realtimeMutationSeq;
+    const startRealtimeSeq: number = this.realtimeTracker.getSeq();
     this.archivedToken = token;
     this.archivedLoading = true;
     this.archivedLoadingMore = false;
     this.archivedLoadMoreError = '';
     this.archivedLoadMoreEmptyHint = false;
     const ds: IRemoteDataSource = this.dataSource();
+    const query: SessionListQuery = sessionListQuery('done');
     try {
-      const response: SessionListResponse = await ds.listSessions(sessionListQuery('done'));
-      if (token !== this.loadToken || seq !== this.archivedSeq || this.disposed) {
+      const refreshed: SidebarSessionRefreshResult | undefined = await refreshSessionPagesToDepth(
+        (): number => Math.max(1, this.archivedLoadedPages),
+        this.archivedSessions,
+        this.archivedHasMore,
+        this.archivedNextPageToken,
+        {
+          fetchFirstPage: (): Promise<SessionListResponse> => ds.listSessions(query),
+          fetchNextPage: (pageToken: string): Promise<SessionListResponse> => ds.loadMoreSessions(query, pageToken),
+          reconcilePage: (items: SessionSummary[]): SessionSummary[] =>
+            this.realtimeTracker.reconcileArchived(items, startRealtimeSeq),
+          isCancelled: (): boolean => token !== this.loadToken || seq !== this.archivedSeq || this.disposed
+        },
+        (item: SessionSummary): boolean => this.realtimeTracker.isFilteredOutForTab(item, 'done', startRealtimeSeq),
+        (item: SessionSummary): boolean => this.realtimeTracker.hasRealtimeStamp(item)
+      );
+      if (refreshed === undefined || token !== this.loadToken || seq !== this.archivedSeq || this.disposed) {
         return;
       }
-      const reconciled: SessionSummary[] = this.reconcileArchivedWithRealtime(response.items, startRealtimeSeq);
-      const nextToken: string = (response.nextPageToken ?? '').trim();
-      const hasMore: boolean = response.hasMore && nextToken.length > 0;
-      this.archivedSessions = reconciled;
-      this.archivedHasMore = hasMore;
-      this.archivedNextPageToken = hasMore ? nextToken : '';
+      this.archivedSessions = refreshed.items;
+      this.archivedHasMore = refreshed.hasMore;
+      this.archivedNextPageToken = refreshed.nextPageToken;
+      this.archivedLoadedPages = Math.max(1, refreshed.loadedPages);
       this.archivedLoadedToken = token;
       if (this.filterTab === 'done') {
         this.refreshRows();
@@ -1246,7 +1243,7 @@ export struct DevicesSidebarPanel {
     const seq: number = this.archivedSeq;
     const moreSeq: number = this.archivedLoadMoreSeq + 1;
     this.archivedLoadMoreSeq = moreSeq;
-    const startRealtimeSeq: number = this.realtimeMutationSeq;
+    const startRealtimeSeq: number = this.realtimeTracker.getSeq();
     const pageToken: string = this.archivedNextPageToken;
     const prevRowCount: number = this.visibleSessionRowCount();
     this.archivedLoadingMore = true;
@@ -1261,7 +1258,7 @@ export struct DevicesSidebarPanel {
         moreSeq !== this.archivedLoadMoreSeq || !this.canQueryTarget()) {
         return;
       }
-      const reconciled: SessionSummary[] = this.reconcileArchivedWithRealtime(response.items, startRealtimeSeq);
+      const reconciled: SessionSummary[] = this.realtimeTracker.reconcileArchived(response.items, startRealtimeSeq);
       const appended: SidebarPageAppendResult = applySessionPageAppend(
         this.archivedSessions,
         reconciled,
@@ -1270,6 +1267,7 @@ export struct DevicesSidebarPanel {
       );
       this.archivedHasMore = appended.hasMore;
       this.archivedNextPageToken = appended.nextPageToken;
+      this.archivedLoadedPages = Math.max(1, this.archivedLoadedPages) + 1;
       this.archivedSessions = appended.sessions;
       if (this.filterTab === 'done') {
         this.refreshRows();
@@ -1283,7 +1281,7 @@ export struct DevicesSidebarPanel {
         this.archivedLoadMoreError = '加载更多失败，请重试';
       }
     } finally {
-      if (token === this.loadToken && seq === this.archivedSeq && moreSeq === this.archivedLoadMoreSeq) {
+      if (token === this.loadToken && moreSeq === this.archivedLoadMoreSeq) {
         this.archivedLoadingMore = false;
       }
     }
@@ -1401,9 +1399,13 @@ export struct DevicesSidebarPanel {
   private mergeCreatedSessions(sessions: SessionSummary[]): SessionSummary[] {
     this.discardCreatedSessionsIfStale();
     const visible: SessionSummary[] = sessions.slice();
+    const currentSeq: number = this.realtimeTracker.getSeq();
     this.createdSessions = this.createdSessions.filter((created: SessionSummary): boolean => {
+      if (this.realtimeTracker.isFilteredOutForTab(created, 'active', currentSeq)) {
+        return false;
+      }
       const current: SessionSummary | undefined = sessions.find((candidate: SessionSummary): boolean =>
-        candidate.id === created.id && candidate.hostId === created.hostId);
+        matchesSessionIdentity(candidate, created.id, created.hostId));
       if (current === undefined) {
         visible.unshift(created);
         return true;
@@ -2120,9 +2122,28 @@ export struct DevicesSidebarPanel {
       return;
     }
     this.createdSessions = this.createdSessions.filter((created: SessionSummary): boolean =>
-      created.id !== session.id || created.hostId !== session.hostId);
-    if (this.focus.activeSessionId === session.id && this.focus.activeHostId === source.hostId) {
-      this.moveFocusOffArchivedSession(session.id);
+      !matchesSessionIdentity(created, session.id, source.hostId));
+    const archiveOpts: RealtimeSessionChangeOptions = {
+      eventCreatedAt: session.updatedAt,
+      sourceHostId: source.hostId
+    };
+    this.realtimeTracker.recordSessionEvent('archived', session, archiveOpts);
+    const archivedResult: RealtimeSessionListsResult = applyRealtimeSessionChange(
+      this.activeSessions,
+      this.archivedSessions,
+      'archived',
+      session,
+      this.archivedLoadedToken >= 0,
+      archiveOpts
+    );
+    if (archivedResult.changed) {
+      this.setActiveSessions(archivedResult.active);
+      this.archivedSessions = archivedResult.archived;
+      this.refreshRows();
+      this.saveSidebarCache();
+    }
+    if (this.focus.activeSessionId === session.id && this.focus.activeHostId.trim() === source.hostId.trim()) {
+      this.moveFocusOffArchivedSession(session.id, source.hostId);
     }
     this.showNotice('会话已归档，可在「已完成」中恢复');
     await this.reloadAll();
@@ -2136,9 +2157,13 @@ export struct DevicesSidebarPanel {
     this.monitorSuppressed = true;
     const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(session.id, session.hostId ?? '');
     let restored: boolean = false;
+    let restoredSummary: SessionSummary | undefined = undefined;
     try {
       const summary: SessionSummary = await source.source.restoreSession(session.id, source.hostId);
       restored = summary.id.length > 0;
+      if (restored) {
+        restoredSummary = summary;
+      }
     } catch (_err) {
       restored = false;
     } finally {
@@ -2152,14 +2177,35 @@ export struct DevicesSidebarPanel {
       this.showNotice('恢复失败，请确认电脑在线后重试');
       return;
     }
+    if (restoredSummary !== undefined) {
+      const restoreOpts: RealtimeSessionChangeOptions = {
+        eventCreatedAt: restoredSummary.updatedAt || session.updatedAt,
+        sourceHostId: source.hostId
+      };
+      this.realtimeTracker.recordSessionEvent('restored', restoredSummary, restoreOpts);
+      const restoredResult: RealtimeSessionListsResult = applyRealtimeSessionChange(
+        this.activeSessions,
+        this.archivedSessions,
+        'restored',
+        restoredSummary,
+        this.archivedLoadedToken >= 0,
+        restoreOpts
+      );
+      if (restoredResult.changed) {
+        this.setActiveSessions(restoredResult.active);
+        this.archivedSessions = restoredResult.archived;
+        this.refreshRows();
+        this.saveSidebarCache();
+      }
+    }
     this.showNotice('会话已恢复为进行中');
     await this.reloadAll();
   }
 
-  private moveFocusOffArchivedSession(archivedSessionId: string): void {
+  private moveFocusOffArchivedSession(archivedSessionId: string, archivedHostId: string = ''): void {
     for (let i = 0; i < this.activeSessions.length; i++) {
       const candidate: SessionSummary = this.activeSessions[i];
-      if (candidate.id === archivedSessionId || candidate.archived) {
+      if (matchesSessionIdentity(candidate, archivedSessionId, archivedHostId) || candidate.archived) {
         continue;
       }
       this.focus.selectSession(
@@ -2191,7 +2237,7 @@ export struct DevicesSidebarPanel {
       if (title.length > 0 && title !== session.title) {
         await this.dataSource().updateSessionProfile(session.id, { title: title }, session.hostId);
         session.title = title;
-        if (this.focus.activeSessionId === session.id) {
+        if (this.focus.activeSessionId === session.id && this.focus.activeHostId.trim() === session.hostId.trim()) {
           this.focus.activeSessionTitle = title;
         }
         this.showNotice(`已生成标题「${title}」`);
@@ -2238,7 +2284,8 @@ export struct DevicesSidebarPanel {
       await this.dataSource().updateSessionProfile(this.renameSessionId, {
         title: value
       }, this.renameHostId);
-      if (this.focus.activeSessionId === this.renameSessionId) {
+      if (this.focus.activeSessionId === this.renameSessionId &&
+        this.focus.activeHostId.trim() === this.renameHostId.trim()) {
         this.focus.activeSessionTitle = value;
       }
       this.showNotice(`会话已重命名为「${value}」`);
@@ -2401,7 +2448,7 @@ export struct DevicesSidebarPanel {
     this.discardCreatedSessionsIfStale();
     this.createdSessionsSource = source;
     this.createdSessions.push(created);
-    this.setActiveSessions([created].concat(this.activeSessions));
+    this.setActiveSessions(mergeSessionPages([created], this.activeSessions));
     const workspaceId: string = created.workspaceId;
     const workspaceKey: string = composeWorkspaceIdentityKey(this.workspaceScopeKey(), created.hostId, workspaceId);
     this.collapsedWorkspaceIds = this.collapsedWorkspaceIds.filter((id: string): boolean =>

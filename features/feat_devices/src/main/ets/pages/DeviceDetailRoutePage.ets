@@ -280,7 +280,7 @@ export struct DeviceDetailRoutePage {
         : '未在设备列表中找到该电脑，可能已下线或移除，可刷新或重新配对';
     }
     if (this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING) {
-      return 'HTTP 504 · 电脑休眠或合盖，显示最近一次缓存';
+      return '电脑休眠或合盖，当前显示最近一次缓存';
     }
     return describeDeviceTone(resolveDeviceTone(device));
   }

@@ -28,10 +28,12 @@ import { FilePreviewRenderer } from '../components/FilePreviewRenderer';
 import {
   describeWorkspaceError,
   FS_ROOT_PATH,
+  nameOfPath,
   PreviewDocument,
   resolveGitBadge,
   resolveWorkspaceBlockReason,
-  WorkspaceErrorInfo
+  WorkspaceErrorInfo,
+  WorkspaceErrorKind
 } from '../components/WorkspaceModels';
 import { WsNoticeCard } from '../components/WorkspaceUiKit';
 import { readWorkspacePreview, WorkspaceDownload } from '../components/WorkspaceFileActions';
@@ -49,9 +51,11 @@ export struct FilePreviewRoutePage {
   @Local private doc: PreviewDocument = new PreviewDocument();
   @Local private loading: boolean = false;
   @Local private sleeping: boolean = false;
+  @Local private errorKind: WorkspaceErrorKind = 'none';
   @Local private errorTitle: string = '';
   @Local private errorText: string = '';
   @Local private errorDiag: string = '';
+  @Local private errorRetryable: boolean = true;
   @Local private accessNotice: string = '';
   @Local private download: WorkspaceDownload = new WorkspaceDownload();
   @Local private previewSource: RemoteSourceSnapshot | undefined = undefined;
@@ -84,9 +88,11 @@ export struct FilePreviewRoutePage {
     this.gitStatus = 'clean';
     this.loading = false;
     this.sleeping = false;
+    this.errorKind = 'none';
     this.errorText = '';
     this.errorTitle = '';
     this.errorDiag = '';
+    this.errorRetryable = true;
     this.accessNotice = this.accessBlockReason();
     if (!this.disposed && this.accessNotice.length === 0) {
       void this.loadFile(this.focus.openedFilePath);
@@ -95,6 +101,10 @@ export struct FilePreviewRoutePage {
 
   private palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
+  }
+
+  private selectedFilePath(): string {
+    return this.doc.path.length > 0 ? this.doc.path : this.focus.openedFilePath;
   }
 
   private accessBlockReason(): string {
@@ -121,9 +131,11 @@ export struct FilePreviewRoutePage {
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(this.focus.activeSessionId,
       this.focus.activeHostId);
     this.loading = true;
+    this.errorKind = 'none';
     this.errorText = '';
     this.errorTitle = '';
     this.errorDiag = '';
+    this.errorRetryable = true;
     try {
       const gitStatusRequest: Promise<GitFileStatus> = this.resolveGitStatus(path, snapshot);
       const built: PreviewDocument = await readWorkspacePreview(snapshot, path);
@@ -150,12 +162,15 @@ export struct FilePreviewRoutePage {
       );
       if (info.kind === 'sleeping') {
         this.sleeping = true;
+        this.errorKind = 'none';
         this.errorText = '';
       } else {
         this.sleeping = false;
+        this.errorKind = info.kind;
         this.errorTitle = info.title;
         this.errorText = info.description;
         this.errorDiag = info.diagnosticCode;
+        this.errorRetryable = info.retryable;
       }
     } finally {
       if (this.isLatestLoad(seq, snapshot, path)) {
@@ -197,7 +212,7 @@ export struct FilePreviewRoutePage {
   }
 
   private quoteToChat(): void {
-    const target: string = this.doc.path.length > 0 ? this.doc.path : this.focus.openedFilePath;
+    const target: string = this.selectedFilePath();
     if (target.length === 0) {
       return;
     }
@@ -207,7 +222,7 @@ export struct FilePreviewRoutePage {
   }
 
   private viewDiff(): void {
-    const target: string = this.doc.path.length > 0 ? this.doc.path : this.focus.openedFilePath;
+    const target: string = this.selectedFilePath();
     if (target.length === 0) {
       return;
     }
@@ -220,9 +235,9 @@ export struct FilePreviewRoutePage {
   private async downloadFile(): Promise<void> {
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(this.focus.activeSessionId,
       this.focus.activeHostId);
-    const path: string = this.focus.openedFilePath;
+    const path: string = this.selectedFilePath();
     await this.download.save(this.getUIContext().getHostContext(), snapshot, path,
-      (): boolean => !this.disposed && this.focus.openedFilePath === path);
+      (): boolean => !this.disposed && this.selectedFilePath() === path);
   }
 
   @Builder
@@ -238,6 +253,8 @@ export struct FilePreviewRoutePage {
           .borderRadius(KimiRadiusScale.PILL)
           .backgroundColor(this.palette().accentPrimary)
           .flexShrink(0)
+          .enabled(this.selectedFilePath().length > 0)
+          .opacity(this.selectedFilePath().length > 0 ? 1 : 0.4)
           .onClick(() => {
             this.quoteToChat();
           })
@@ -249,7 +266,8 @@ export struct FilePreviewRoutePage {
           .borderRadius(KimiRadius.PILL)
           .backgroundColor(this.palette().surfaceSubtle)
           .flexShrink(0)
-          .enabled(!this.download.busy && this.focus.openedFilePath.length > 0)
+          .enabled(!this.download.busy && this.selectedFilePath().length > 0)
+          .opacity(!this.download.busy && this.selectedFilePath().length > 0 ? 1 : 0.4)
           .onClick(() => {
             void this.downloadFile();
           })
@@ -261,6 +279,8 @@ export struct FilePreviewRoutePage {
           .borderRadius(KimiRadiusScale.PILL)
           .backgroundColor(this.palette().surfaceSubtle)
           .flexShrink(0)
+          .enabled(this.selectedFilePath().length > 0)
+          .opacity(this.selectedFilePath().length > 0 ? 1 : 0.4)
           .onClick(() => {
             this.viewDiff();
           })
@@ -272,8 +292,10 @@ export struct FilePreviewRoutePage {
           .borderRadius(KimiRadius.PILL)
           .backgroundColor(this.palette().surfaceSubtle)
           .flexShrink(0)
+          .enabled(!this.loading && this.selectedFilePath().length > 0)
+          .opacity(!this.loading && this.selectedFilePath().length > 0 ? 1 : 0.4)
           .onClick(() => {
-            void this.loadFile(this.focus.openedFilePath);
+            void this.loadFile(this.selectedFilePath());
           })
       }
     }
@@ -287,13 +309,13 @@ export struct FilePreviewRoutePage {
     Column({ space: KimiSpacing.XS }) {
       Row({ space: KimiSpacing.XS }) {
         Column({ space: 2 }) {
-          Text(this.doc.name.length > 0 ? this.doc.name : '电脑文件预览')
+          Text(this.resolvedTitle())
             .fontSize(scaleFontSize(KimiTypography.TITLE_MD, this.prefs.appFontScale))
             .fontWeight(600)
             .fontColor(this.palette().textPrimary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.doc.path.length > 0 ? this.doc.path : this.focus.openedFilePath)
+          Text(this.selectedFilePath())
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
             .fontFamily('HarmonyOS Sans Mono')
@@ -344,7 +366,11 @@ export struct FilePreviewRoutePage {
   }
 
   private resolvedTitle(): string {
-    return this.doc.name.length > 0 ? this.doc.name : '电脑文件预览';
+    if (this.doc.name.length > 0) {
+      return this.doc.name;
+    }
+    const selected: string = this.selectedFilePath();
+    return selected.length > 0 ? nameOfPath(selected) : '电脑文件预览';
   }
 
   @Builder
@@ -366,22 +392,39 @@ export struct FilePreviewRoutePage {
           diagnosticCode: 'HTTP_504 / FILE_PREVIEW_PAUSED',
           actionLabel: '重新读取',
           isDark: this.focus.isDarkTheme(),
+          fontScale: this.prefs.appFontScale,
           onAction: () => {
-            void this.loadFile(this.focus.openedFilePath);
+            void this.loadFile(this.selectedFilePath());
           }
         })
       } else if (this.errorText.length > 0) {
-        StatusPlaceholderCard({
-          tone: 'error',
-          title: this.errorTitle.length > 0 ? this.errorTitle : '文件读取失败',
-          description: this.errorText,
-          diagnosticCode: this.errorDiag,
-          actionLabel: '重试',
-          isDark: this.focus.isDarkTheme(),
-          onAction: () => {
-            void this.loadFile(this.focus.openedFilePath);
+        if (this.selectedFilePath().length > 0) {
+          this.renderHeader()
+        }
+        Scroll() {
+          Column() {
+            StatusPlaceholderCard({
+              tone: this.errorKind === 'too_large' ? 'unsupported' : 'error',
+              title: this.errorTitle.length > 0 ? this.errorTitle : '文件读取失败',
+              description: this.errorText,
+              diagnosticCode: this.errorDiag,
+              actionLabel: this.errorRetryable ? '重试' : '',
+              isDark: this.focus.isDarkTheme(),
+              fontScale: this.prefs.appFontScale,
+              onAction: () => {
+                if (this.errorRetryable) {
+                  void this.loadFile(this.selectedFilePath());
+                }
+              }
+            })
           }
-        })
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
+        }
+        .scrollBar(BarState.Off)
+        .align(Alignment.Top)
+        .width('100%')
+        .layoutWeight(1)
       } else if (this.focus.openedFilePath.length === 0 && this.doc.path.length === 0 && !this.loading) {
         WsNoticeCard({
           badgeLabel: '未选择文件',
@@ -394,7 +437,8 @@ export struct FilePreviewRoutePage {
         StatusPlaceholderCard({
           tone: 'empty',
           title: '正在读取电脑文件…',
-          isDark: this.focus.isDarkTheme()
+          isDark: this.focus.isDarkTheme(),
+          fontScale: this.prefs.appFontScale
         })
       } else {
         this.renderHeader()

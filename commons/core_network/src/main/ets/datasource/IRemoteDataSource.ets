@@ -39,6 +39,8 @@ import {
   SessionEnvironmentInfo,
   SessionListQuery,
   SessionListResponse,
+  RatingAppearance,
+  RatingEvent,
   SessionSummary,
   SessionWarning,
   SshHostItem,
@@ -226,6 +228,10 @@ export interface IRemoteDataSource {
   undoTurn(sessionId: string, request: UndoTurnRequest, hostId?: string): Promise<UndoTurnResult>;
   reloadSession(sessionId: string, hostId?: string): Promise<SessionSummary>;
   takeoverSession(sessionId: string, hostId?: string): Promise<boolean>;
+  supportsContinueSession(hostId?: string): Promise<boolean>;
+  continueSession(sessionId: string, hostId?: string): Promise<boolean>;
+  evaluateRating(sessionId: string, turnId: string, hostId?: string): Promise<RatingAppearance | undefined>;
+  reportRating(sessionId: string, appearanceId: string, event: RatingEvent, hostId?: string): Promise<void>;
   globalSearch(request: GlobalSearchRequest, hostId?: string): Promise<GlobalSearchResponse>;
 
   addWsListener(listener: WsEventListener): void;

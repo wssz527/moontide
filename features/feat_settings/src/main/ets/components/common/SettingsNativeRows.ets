@@ -161,7 +161,7 @@ export struct SettingsNavItemRow {
 
     if (this.showArrow) {
       SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
+        .fontSize(16)
         .fontColor([this.palette().textTertiary])
         .flexShrink(0)
     }
@@ -261,7 +261,7 @@ export struct SettingsMenuItemRow {
         }
 
         SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
+          .fontSize(16)
           .fontColor([this.palette().textTertiary])
           .flexShrink(0)
       }

@@ -377,15 +377,22 @@ export struct ComputerFileBrowserPanel {
   build() {
     Column({ space: KimiSpacing.XS }) {
       Row({ space: 8 }) {
-        Text('← 返回')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontColor(this.palette().textSecondary)
-          .padding({ right: 4, top: 3, bottom: 3 })
-          .onClick(() => {
-            if (this.onBack !== undefined) {
-              this.onBack();
-            }
-          })
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(12)
+            .fontColor([this.palette().textSecondary])
+          Text('返回')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontColor(this.palette().textSecondary)
+        }
+        .padding({ right: 6, top: 6, bottom: 6 })
+        .constraintSize({ minHeight: 36 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          if (this.onBack !== undefined) {
+            this.onBack();
+          }
+        })
         Blank()
         Text(this.selectedPaths.length > 0 ? `已选 ${this.selectedPaths.length}` : '可多选')
           .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
@@ -540,13 +547,20 @@ export struct PhoneUploadPanel {
 
   build() {
     Column({ space: KimiSpacing.XS }) {
-      Text('← 返回')
-        .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-        .fontColor(this.palette().textSecondary)
-        .padding({ top: 3, bottom: 3 })
-        .onClick(() => {
-          this.onBack?.();
-        })
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(12)
+          .fontColor([this.palette().textSecondary])
+        Text('返回')
+          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+          .fontColor(this.palette().textSecondary)
+      }
+      .padding({ right: 6, top: 6, bottom: 6 })
+      .constraintSize({ minHeight: 36 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.onBack?.();
+      })
 
       Text('上传手机文件 / 图片')
         .fontSize(scaleChromeFontSize(KimiTypography.TITLE_MD, this.prefs.appFontScale))
@@ -1373,7 +1387,10 @@ export struct RuntimeSettingsPanel {
       if (this.compactEditorOpen) {
         TextInput({ text: this.compactInstruction, placeholder: '可选：说明压缩时保留什么' })
           .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .constraintSize({ minHeight: 34 })
+          .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
+          .fontColor(this.palette().textPrimary)
+          .placeholderColor(this.palette().textTertiary)
+          .constraintSize({ minHeight: 36 })
           .width('100%')
           .borderRadius(KimiRadius.XS)
           .backgroundColor(this.palette().surfaceSubtle)
@@ -1554,15 +1571,22 @@ export struct ModelAndThinkingPanel {
 
   build() {
     Column({ space: KimiSpacing.XS }) {
-      Text('← 返回')
-        .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-        .fontColor(this.palette().textSecondary)
-        .padding({ top: 3, bottom: 3 })
-        .onClick(() => {
-          if (this.onBack !== undefined) {
-            this.onBack();
-          }
-        })
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(12)
+          .fontColor([this.palette().textSecondary])
+        Text('返回')
+          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+          .fontColor(this.palette().textSecondary)
+      }
+      .padding({ right: 6, top: 6, bottom: 6 })
+      .constraintSize({ minHeight: 36 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        if (this.onBack !== undefined) {
+          this.onBack();
+        }
+      })
 
       Text('模型')
         .fontSize(scaleChromeFontSize(KimiTypography.TITLE_MD, this.prefs.appFontScale))
@@ -1674,15 +1698,22 @@ export struct PermissionPickerSheetPanel {
   build() {
     Column({ space: KimiSpacing.XS }) {
       if (this.showBack) {
-        Text('← 返回')
-          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-          .fontColor(this.palette().textSecondary)
-          .padding({ top: 3, bottom: 3 })
-          .onClick(() => {
-            if (this.onBack !== undefined) {
-              this.onBack();
-            }
-          })
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(12)
+            .fontColor([this.palette().textSecondary])
+          Text('返回')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+            .fontColor(this.palette().textSecondary)
+        }
+        .padding({ right: 6, top: 6, bottom: 6 })
+        .constraintSize({ minHeight: 36 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          if (this.onBack !== undefined) {
+            this.onBack();
+          }
+        })
       }
 
       Row({ space: KimiSpacing.XS }) {
@@ -1935,12 +1966,20 @@ export struct SessionMentionPickerPanel {
   build() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text('← 返回')
-          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-          .fontColor(this.palette().accentLink)
-          .onClick(() => {
-            this.onBack?.();
-          })
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(12)
+            .fontColor([this.palette().accentLink])
+          Text('返回')
+            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+            .fontColor(this.palette().accentLink)
+        }
+        .padding({ right: 6, top: 6, bottom: 6 })
+        .constraintSize({ minHeight: 36 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.onBack?.();
+        })
         Text('引用会话')
           .fontSize(scaleChromeFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
           .fontWeight(FontWeight.Medium)

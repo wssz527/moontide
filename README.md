@@ -4,14 +4,29 @@
 
 > **独立第三方声明**：月引（包名 `com.moontide.remote`）是由个人开发者独立开发的第三方开源 HarmonyOS 客户端，用于连接用户自己电脑上运行的 Kimi Code 远程服务（`code-rc.kimi.com` / `code-rc.kimi.ai` 或局域网直连）。本项目与 Kimi、月之暗面（Moonshot AI）无隶属、授权或合作关系。
 
+## 安装体验（华为应用市场邀请测试）
+
+月引目前还在华为应用市场正式上架的路上（备案与审核流程推进中），有需要可以先使用下方的 **1000 人公开邀请测试链接 / 邀请码**提前安装体验：
+
+- **邀请测试链接**：[点击加入月引邀请测试](https://appgallery.huawei.com/link/invite-test-wap?taskId=45a830b8b4e920887eb19e2597e18d9e&invitationCode=8krwkAk03p4)
+- **直链地址**：`https://appgallery.huawei.com/link/invite-test-wap?taskId=45a830b8b4e920887eb19e2597e18d9e&invitationCode=8krwkAk03p4`
+- **邀请码**：`8krwkAk03p4`（公开测试群组，上限 1000 人，有效期至 `2026-12-27`）
+
+**安装步骤：**
+1. 使用搭载 HarmonyOS 6.1 及以上（推荐 HarmonyOS 7.0）的华为手机、折叠屏或平板，在**系统浏览器**中打开上方链接（若在微信等应用内被拦截，请复制链接到系统浏览器打开）。
+2. 按页面提示同意加入测试后，自动跳转华为应用市场 / AppTest 下载安装。
+3. 首次打开无需配对电脑，可直接通过内置的「示例演示电脑」体验完整界面与交互；登录配对后即可连接自己的宿主机电脑。
+
+> 当前源码仓库已更新至 **`v1.0.6`（Build `1000006`）**。若邀请测试通道刚分发上一测试版，待 `v1.0.6` 上传邀请测试通过后，已加入测试群组的用户将通过华为应用市场 / AppTest 自动收到更新提示。
+
 ## 核心特性
 
-- **多形态 HarmonyOS 原生适配**：覆盖折叠屏外屏（`326×326 vp` 极简盯盘审批）、直板机 / 折叠屏单栏（无底栏对话优先 + `HdsSideBar` 侧滑抽屉 + `bindSheet` 工作区）、大折叠展开双栏与鸿蒙平板三栏工作台；支持系统跟随的月之亮面 / 月之暗面主题与四档分级全局字号缩放。
-- **完整公网远程控制链路**：原生 OAuth 授权登录与扫码配对、多电脑设备大厅与 SSH 代理主机切换、套餐 5h / 7d 额度展示、流式对话与思维链/工具轨迹折叠、运行中排队/插队（Steer）与单条撤回（`/undo`）、一键权限审批。
+- **多形态 HarmonyOS 原生适配**：覆盖折叠屏外屏（`326×326 vp` 极简盯盘审批）、直板机 / 折叠屏单栏（无底栏对话优先 + `HdsSideBar` 侧滑抽屉 + `bindSheet` 工作区）、大折叠展开双栏与鸿蒙平板三栏工作台；支持折叠屏折展往返保留阅读滚动位置、系统跟随的月之亮面 / 月之暗面主题与四档分级全局字号缩放。
+- **完整公网远程控制链路**：原生 OAuth 授权登录与扫码配对、多电脑设备大厅与 SSH 代理主机切换、套餐 5h / 7d 额度与本地化重置时间展示、流式对话与思维链/工具轨迹折叠、会话隔离队列/插队（Steer）、单条撤回（`/undo`）、会话评分与一键权限审批。
 - **触屏重构的交互体验**：
   - 底部极简浮卡输入框，输入 `/` 唤起轻量 Skills 联想浮层（支持 50+ Skills 过滤、高亮与最近使用置顶），点击 `+` 呼出分级点选面板（电脑文件浏览器、手机原生相册/文件上传、模型与思考强度、权限档位与 `Plan / Goal / Swarm / Tower` 模式）。
-  - 精简三页签工作区（`任务` / `文件` / `改动`）与居中悬浮「侧边提问」（`:btw` 协议，关闭收起暂存、后台续流状态圆点指示与一键「新建提问」）。
-- **HarmonyOS 原生能力**：`AssetStoreKit` 加密凭证存储、智感握姿自适应按钮侧边、分级触感反馈、系统通知直批，并预留鸿蒙实况窗能力（`LiveViewKit`）。
+  - 精简三页签工作区（`任务` / `文件` / `改动`，支持多格式文件预览与离线 Mermaid 渲染回退）与居中悬浮「侧边提问」（`:btw` 协议，关闭收起暂存、后台续流状态圆点指示与一键「新建提问」）。
+- **HarmonyOS 原生能力**：`AssetStoreKit` 加密凭证存储、智感握姿自适应按钮侧边、分级触感反馈、系统通知直批与后台多会话突发聚合通知，以及鸿蒙实况窗（`LiveViewKit`）。
 - **内置演示模式**：无需配对即可在本地「示例演示电脑」中完整体验对话、审批、工作区与设置交互。
 
 ## 使用前提
@@ -57,7 +72,7 @@ hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-
 
 ### 运行单元测试
 
-项目包含 9 套 Node 单元测试（共 300 项用例），覆盖协议编解码、状态机、侧聊保活、Skills 联想、侧栏分页、设置模型、通知与折展监听：
+项目包含 10 套 Node 单元测试（共 413 项用例），覆盖协议编解码、状态机、队列与滚动快照、侧聊保活、工作区回归、Skills 联想、侧栏分页、设置模型、通知与折展监听：
 
 ```bash
 export DEVECO_SDK_HOME="/Applications/DevEco-Studio.app/Contents/sdk"
@@ -71,6 +86,7 @@ node --test \
   features/feat_chat/tests/u1-slash-and-sidechat.test.cjs \
   features/feat_devices/tests/u2-sidebar-pagination.test.mjs \
   features/feat_settings/tests/u2-settings-models.test.mjs \
+  features/feat_workspace/tests/workbench-regressions.test.cjs \
   products/default/tests/remote-notifications.test.cjs
 ```
 

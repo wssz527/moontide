@@ -79,9 +79,19 @@ export class WorkspaceDownload {
         this.retryPath = path;
         this.show('保存失败，请重试', 'error');
       }
-    } catch (_err) {
+    } catch (err) {
       if (this.isCurrent(revision, snapshot, isCurrentFile)) {
-        this.show('下载失败，请检查电脑连接后重试', 'error');
+        let message: string = '下载失败，请检查电脑连接后重试';
+        if (err instanceof RemoteApiError) {
+          if (err.bizCode === RemoteErrorCode.ORIGINAL_FILE_UNAVAILABLE) {
+            message = '公网连接无法获取原始文件，请在电脑上保存';
+          } else if (err.bizCode === RemoteErrorCode.FILE_TOO_LARGE) {
+            message = '文件超过远端读取上限，请在电脑上保存';
+          } else if (err.bizCode === RemoteErrorCode.INVALID_RESPONSE) {
+            message = '远端返回的文件数据不完整，请重试';
+          }
+        }
+        this.show(message, 'error');
       }
     } finally {
       if (revision === this.revision) {

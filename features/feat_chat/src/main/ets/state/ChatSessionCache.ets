@@ -7,6 +7,9 @@ export interface ChatScrollSnapshot {
   atBottom: boolean;
   visibleStartIndex: number;
   unseenNewContent: boolean;
+  anchorRowKey: string;
+  anchorOffsetRatio: number;
+  savedAtMs: number;
 }
 
 export interface ChatSessionSnapshot {
@@ -48,7 +51,10 @@ export class ChatSessionCache {
     entry.scroll = {
       atBottom: state.atBottom,
       visibleStartIndex: state.visibleStartIndex,
-      unseenNewContent: state.unseenNewContent
+      unseenNewContent: state.unseenNewContent,
+      anchorRowKey: state.anchorRowKey,
+      anchorOffsetRatio: Number.isFinite(state.anchorOffsetRatio) ? Math.max(-2, Math.min(2, state.anchorOffsetRatio)) : 0,
+      savedAtMs: state.savedAtMs > 0 ? state.savedAtMs : Date.now()
     };
   }
 
@@ -60,7 +66,10 @@ export class ChatSessionCache {
     return {
       atBottom: state.atBottom,
       visibleStartIndex: state.visibleStartIndex,
-      unseenNewContent: state.unseenNewContent
+      unseenNewContent: state.unseenNewContent,
+      anchorRowKey: state.anchorRowKey,
+      anchorOffsetRatio: state.anchorOffsetRatio,
+      savedAtMs: state.savedAtMs
     };
   }
 

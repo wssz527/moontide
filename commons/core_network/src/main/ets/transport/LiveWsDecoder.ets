@@ -331,12 +331,14 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         return undefined;
       }
       const taskMap: JsonMap | undefined = getMap(m, 'task');
+      const taskStatus: string | undefined = getOptionalString(taskMap, 'status') ?? getOptionalString(taskMap, 'state');
       const frame: WsResponseFrame = {
         type: 'response',
         requestId: requestId,
         code: code,
         msg: getOptionalString(m, 'msg') ?? getOptionalString(m, 'message'),
-        task: taskMap !== undefined ? decodeTaskState(taskMap) : undefined
+        task: taskMap !== undefined && (taskStatus === 'running' || taskStatus === 'ended')
+          ? decodeTaskState(taskMap) : undefined
       };
       return frame;
     }
@@ -371,7 +373,8 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         'id': rawId === '__global__' ? '' : rawId,
         'host_id': getString(m, 'host_id'),
         'title': getOptionalString(m, 'title') ?? getString(patchMap, 'title'),
-        'last_prompt': getOptionalString(m, 'last_prompt') ?? getString(patchMap, 'last_prompt'),
+        'last_prompt': getOptionalString(m, 'last_prompt') ?? getOptionalString(m, 'lastPrompt') ??
+          getOptionalString(patchMap, 'last_prompt') ?? getString(patchMap, 'lastPrompt'),
         'updated_at': getString(m, 'event_created_at')
       };
       const frame: WsSessionGlobalEvent = {
@@ -381,7 +384,8 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         eventCreatedAt: getString(m, 'event_created_at'),
         updateKind: 'meta',
         titleChanged: hasKey(m, 'title') || hasKey(patchMap, 'title'),
-        lastPromptChanged: hasKey(m, 'last_prompt') || hasKey(patchMap, 'last_prompt')
+        lastPromptChanged: hasKey(m, 'last_prompt') || hasKey(m, 'lastPrompt') ||
+          hasKey(patchMap, 'last_prompt') || hasKey(patchMap, 'lastPrompt')
       };
       return frame;
     }
@@ -390,32 +394,53 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
       if (sessionId.length === 0) {
         return undefined;
       }
-      const stRaw: string = getString(m, 'status');
-      const running: boolean = stRaw === 'running' || stRaw === 'awaiting_approval' || stRaw === 'awaiting_question';
-      const frame: WsAgentFrame = {
-        type: 'agent',
-        sessionId: sessionId,
-        agentId: getString(m, 'agent_id') || getString(m, 'agentId') || 'main',
+      const status: string = getString(m, 'status');
+      const awaiting: boolean = status === 'awaiting_approval' || status === 'awaiting_question';
+      const running: boolean = status === 'running' || awaiting;
+      const pending: string = status === 'awaiting_approval' ? 'approval'
+        : (status === 'awaiting_question' ? 'question' : 'none');
+      const partial: JsonMap = {
+        'id': sessionId,
+        'host_id': getString(m, 'host_id'),
+        'updated_at': getString(m, 'event_created_at')
+      };
+      if (awaiting || status === 'aborted' || status === 'idle') {
+        partial['pending_interaction'] = pending;
+      }
+      if (running) {
+        partial['main_turn_active'] = true;
+      } else if (status === 'idle') {
+        partial['activity'] = 'idle';
+        partial['last_turn_outcome'] = 'completed';
+      } else if (status === 'aborted') {
+        partial['activity'] = 'idle';
+        partial['last_turn_outcome'] = 'interrupted';
+      }
+      const frame: WsSessionGlobalEvent = {
+        type: 'session',
+        change: 'updated',
+        session: decodeSessionSummary(partial),
         eventCreatedAt: getString(m, 'event_created_at'),
-        status: running ? 'running' : 'idle'
+        updateKind: 'work'
       };
       return frame;
     }
     case 'event.session.work.changed': {
       const rawId: string = getString(m, 'sessionId') || getString(m, 'session_id');
-      const hasMainTurn: boolean = hasKey(m, 'main_turn_active');
-      const mainTurnActive: boolean = getBoolean(m, 'main_turn_active', false);
-      const busy: boolean = getBoolean(m, 'busy', false);
-      const activityValue: string = mainTurnActive
-        ? 'turn'
-        : (busy ? (hasMainTurn ? 'background' : 'turn') : 'idle');
       const partial: JsonMap = {
         'id': rawId === '__global__' ? '' : rawId,
         'host_id': getString(m, 'host_id'),
-        'activity': activityValue,
-        'pending_interaction': getString(m, 'pending_interaction', 'none'),
+        'pending_interaction': getString(m, 'pending_interaction'),
         'updated_at': getString(m, 'event_created_at')
       };
+      const busy: JsonRaw = getRaw(m, 'busy');
+      if (typeof busy === 'boolean') {
+        partial['busy'] = busy;
+      }
+      const mainTurn: JsonRaw = getRaw(m, 'main_turn_active');
+      if (typeof mainTurn === 'boolean') {
+        partial['main_turn_active'] = mainTurn;
+      }
       const lastReason: string = getString(m, 'last_turn_reason');
       if (lastReason.length > 0) {
         partial['last_turn_outcome'] = lastReason;
@@ -462,7 +487,7 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         type: 'session',
         change: change,
         session: decodeSessionSummary(getMap(m, 'session')),
-        eventCreatedAt: getString(m, 'event_created_at')
+        eventCreatedAt: getString(m, 'event_created_at') || getString(getMap(m, 'session'), 'updated_at')
       };
       return frame;
     }
@@ -559,10 +584,26 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
       };
       return frame;
     }
-    case 'task': {
-      const sessionId: string = getString(m, 'session_id');
-      const agentId: string = getString(m, 'agent_id') || 'main';
-      const task: TaskState = decodeTaskState(getMap(m, 'task') ?? m, sessionId, agentId);
+    case 'task':
+    case 'task.started':
+    case 'task.terminated':
+    case 'background.task.started':
+    case 'background.task.terminated': {
+      const sessionId: string = getString(m, 'session_id') || getString(m, 'sessionId');
+      const agentId: string = getString(m, 'agent_id') || getString(m, 'agentId') || 'main';
+      const info: JsonMap | undefined = getMap(m, 'info');
+      const task: TaskState = decodeTaskState(getMap(m, 'task') ?? info ?? m, sessionId, agentId);
+      if (type.startsWith('background.task.')) {
+        task.detached = true;
+      }
+      if (type.endsWith('.terminated')) {
+        task.status = 'ended';
+      }
+      if (getString(info, 'kind') === 'agent') {
+        task.kind = 'subagent';
+        task.agentId = agentId;
+        task.childAgentId = getString(info, 'agentId');
+      }
       if (sessionId.length === 0 || task.taskId.length === 0) {
         return undefined;
       }
@@ -744,6 +785,11 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         const snapshot: WsTurnMetadataSnapshot = decodeTurnMetadata(turn);
         if (type === 'turn.started') {
           applyWsTurnPrompt(snapshot, turn, m);
+        } else {
+          snapshot.status = 'ended';
+          if (snapshot.outcome === undefined) {
+            snapshot.outcome = toTurnOutcome(getString(turn, 'status'));
+          }
         }
         const frame: WsTurnFrame = {
           type: type,
@@ -767,10 +813,11 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         ordinal: legacyTurnNum ?? 0,
         kind: 'agent',
         status: ended ? 'ended' : 'running',
-        outcome: !ended ? undefined : (reason === 'completed' ? 'completed' :
-          (reason === 'cancelled' ? 'interrupted' : 'failed')),
-        endReason: !ended || reason === 'completed' ? undefined :
-          (reason === 'cancelled' ? 'user_cancelled' : (reason === 'blocked' ? 'blocked' : 'error')),
+        outcome: ended ? toTurnOutcome(reason === 'cancelled' ? 'interrupted' : (reason === 'blocked' ? 'failed' : reason))
+          : undefined,
+        endReason: !ended ? undefined : (toTurnEndReason(getString(m, 'interruptReason')) ??
+          (reason === 'cancelled' ? 'user_cancelled' : (reason === 'blocked' ? 'blocked' :
+            (reason === 'failed' ? 'error' : undefined)))),
         error: decodeTurnErrorInfo(getMap(m, 'error')),
         turnNumber: legacyTurnNum,
         startedAt: ended ? '' : getString(m, 'event_created_at'),

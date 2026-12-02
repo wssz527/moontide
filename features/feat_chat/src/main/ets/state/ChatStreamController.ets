@@ -1,4 +1,4 @@
-import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AgentRuntimeState,
   AgentTurnsPage,
@@ -64,6 +64,7 @@ import {
   describeChatChannelReadiness,
   matchesChatSourceHost
 } from '../models/ChatComposerModels';
+import { ChatQueueDriver, sendBoundLocalPrompt } from './ChatQueueDriver';
 import { ChatScrollSnapshot, ChatSessionCache, ChatSessionSnapshot } from './ChatSessionCache';
 import { getComposerSessionDraftStore } from './ComposerSessionDraftStore';
 import {
@@ -71,10 +72,10 @@ import {
   LocalSessionPromptQueue,
   QueueStripItem,
   buildQueueStripItems,
+  canonicalChatTurnId,
   chatAccountKey,
   chatTargetKey,
-  localPromptQueues,
-  promptAccepted
+  localPromptQueues
 } from './LocalPromptQueueStore';
 
 const STREAM_BATCH_INTERVAL_MS: number = 16;
@@ -85,6 +86,9 @@ const HISTORY_PAGE_SIZE: number = 10;
 const RUNTIME_SNAPSHOT_RETRY_DELAY_MS: number = 160;
 const RUNTIME_SNAPSHOT_MAX_RETRY: number = 2;
 const QUEUE_IDLE_FALLBACK_DELAY_MS: number = 800;
+const REFRESH_RETRY_DELAY_MS: number = 300;
+const CHAT_LOG_DOMAIN: number = 0x0000;
+const CHAT_LOG_TAG: string = 'KimiChatSync';
 
 function delayMs(ms: number): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -118,6 +122,7 @@ export function resolveApprovalRisk(interaction: InteractionState): ApprovalRisk
 }
 
 type FrameDispatch = (frame: WsServerFrame, sourceHostId?: string) => void;
+type HistorySyncResult = 'ok' | 'stale' | 'retryable';
 
 class DeltaEntry {
   rowKey: string = '';
@@ -125,11 +130,30 @@ class DeltaEntry {
   text: string = '';
 }
 
-// A merged turns list plus how many already-loaded turns predate the incoming window. The count is
-// what tells the caller whether `hasMore` still describes the oldest loaded edge or a stale window.
-class TurnsMergeResult {
-  turns: ConversationTurnState[] = [];
-  olderKept: number = 0;
+interface ChatStreamSessionSnapshot extends ChatSessionSnapshot {
+  historyCursor?: number;
+  historyBridgeFloor?: number;
+  removedTurnIds: string[];
+}
+
+function historyPageStart(turns: ConversationTurnState[]): number | undefined {
+  let start: number | undefined = undefined;
+  for (const turn of turns) {
+    if (turn.turnId.length > 0 && Number.isFinite(turn.ordinal) && (start === undefined || turn.ordinal < start)) {
+      start = turn.ordinal;
+    }
+  }
+  return start;
+}
+
+function maxTurnOrdinal(turns: ConversationTurnState[]): number {
+  let max: number = -1;
+  for (const turn of turns) {
+    if (Number.isFinite(turn.ordinal) && turn.ordinal > max) {
+      max = turn.ordinal;
+    }
+  }
+  return max;
 }
 
 function hasTimestamp(value: string): boolean {
@@ -237,22 +261,30 @@ export class ChatStreamController {
   private nextUiConsumerSeq: number = 0;
   private subscription?: RemoteSessionSubscription;
   private subscriptionPending?: Promise<void>;
+  private refreshPending?: Promise<void>;
+  private earlierPending?: Promise<boolean>;
+  private historyBridgePending?: Promise<HistorySyncResult>;
+  private historyCursor?: number;
+  private historyBridgeFloor?: number;
   private connectionGeneration: number = -1;
   private reconnectPending: boolean = false;
   private turnsSnapshotRevision: number = 0;
-  private turnStartRevision: number = 0;
-  private turnStarts: Map<string, number> = new Map<string, number>();
+  private turnChangeRevision: number = 0;
+  private turnChanges: Map<string, number> = new Map<string, number>();
   private turns: ConversationTurnState[] = [];
   private rowIndex: Map<string, ChatRowModel> = new Map<string, ChatRowModel>();
   private deltaBuffer: Map<string, DeltaEntry> = new Map<string, DeltaEntry>();
   private batchTimer: number = -1;
   private autoSendTimer: number = -1;
   private idleFallbackTimer: number = -1;
+  private refreshRetryTimer: number = -1;
   private queueRuntimeIdle: boolean = false;
   private queueIdleConfirmed: boolean = false;
   private queueRequestSeq: number = 0;
   private queueConnectionReady: boolean = true;
   private queueHistoryReady: boolean = false;
+  private queueTurnRead?: Promise<void>;
+  private readonly backgroundQueues: Map<string, ChatQueueDriver> = new Map<string, ChatQueueDriver>();
   private activeSessionId: string = '';
   private disposed: boolean = false;
   private loadSeq: number = 0;
@@ -331,21 +363,44 @@ export class ChatStreamController {
     }
   }
 
-  saveUiScrollState(atBottom: boolean, visibleStartIndex: number, unseenNewContent: boolean): void {
+  saveUiScrollState(
+    atBottom: boolean,
+    visibleStartIndex: number,
+    unseenNewContent: boolean,
+    anchorRowKey: string = '',
+    anchorOffsetRatio: number = 0,
+    sessionId?: string
+  ): void {
+    if (sessionId !== undefined && sessionId !== this.activeSessionId) {
+      return;
+    }
     if (this.activeSessionId.length > 0) {
       this.sessionCache.saveScrollState(this.cacheTargetKey, this.activeSessionId, {
         atBottom: atBottom,
         visibleStartIndex: visibleStartIndex,
-        unseenNewContent: unseenNewContent
+        unseenNewContent: unseenNewContent,
+        anchorRowKey: anchorRowKey,
+        anchorOffsetRatio: anchorOffsetRatio,
+        savedAtMs: Date.now()
       });
     }
   }
 
+  readSavedUiScrollState(sessionId?: string): ChatScrollSnapshot | undefined {
+    if (sessionId !== undefined && sessionId !== this.activeSessionId) {
+      return undefined;
+    }
+    return this.sessionCache.getScrollState(this.cacheTargetKey, this.activeSessionId);
+  }
+
   readUiScrollState(): ChatScrollSnapshot {
-    return this.sessionCache.getScrollState(this.cacheTargetKey, this.activeSessionId) ?? {
+    return this.readSavedUiScrollState() ?? {
       atBottom: true,
       visibleStartIndex: 0,
-      unseenNewContent: false
+      unseenNewContent: false,
+      anchorRowKey: '',
+      anchorOffsetRatio: 0,
+      savedAtMs: 0
     };
   }
 
@@ -359,6 +414,16 @@ export class ChatStreamController {
     this.cacheSource = source.source;
     this.cacheSourceKey = key;
     localPromptQueues.setScope(source, source.sessionId.length > 0 && !signedOut);
+    this.backgroundQueues.forEach((driver: ChatQueueDriver, binding: string): void => {
+      if (!this.isQueueTargetCurrent(driver.source, binding)) {
+        driver.dispose();
+      }
+    });
+  }
+
+  private isQueueTargetCurrent(source: RemoteSourceSnapshot, binding: string): boolean {
+    return this.focus.remoteAccessState !== 'signed_out' && this.focus.activeHostId === source.hostId &&
+      this.sessionKey(source) === binding && DataSourceProvider.isRemoteSourceCurrent(source, false);
   }
 
   resetForSourceChange(): void {
@@ -366,6 +431,7 @@ export class ChatStreamController {
     getComposerSessionDraftStore().clearAll();
     this.cacheSource = undefined;
     this.cacheSourceKey = '';
+    this.backgroundQueues.forEach((driver: ChatQueueDriver): void => driver.dispose());
     if (this.activeSessionId.length > 0) {
       this.detach();
     }
@@ -375,13 +441,14 @@ export class ChatStreamController {
     const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(sessionId, this.focus.activeHostId);
     this.syncSourceScope(source);
     if (this.isAttachedTo(sessionId) && (this.loadState === 'ready' || this.loadState === 'loading')) {
+      this.ensureListener();
       return;
     }
     if (sessionId.length === 0 && this.activeSessionId.length === 0) {
       return;
     }
     this.saveSessionSnapshot();
-    this.releaseSessionBinding();
+    this.releaseSessionBinding(sessionId.length > 0 && sessionId !== this.activeSessionId);
     if (sessionId.length === 0) {
       this.applySessionSnapshot();
       return;
@@ -392,22 +459,23 @@ export class ChatStreamController {
     this.activeSessionId = sessionId;
     this.bindingKey = this.sessionKey(source);
     this.cacheTargetKey = chatTargetKey(source, this.focus.activeLocalOrigin);
+    this.subscription = this.backgroundQueues.get(this.bindingKey)?.stop();
     this.localQueue = localPromptQueues.forSession(this.cacheTargetKey, sessionId);
     const cached: ChatSessionSnapshot | undefined = this.sessionCache.get(this.cacheTargetKey, sessionId);
     this.applySessionSnapshot(cached);
     this.refreshChannelReadiness();
-    this.dataSource.addWsListener(this.listener);
+    this.ensureListener();
     if (cached !== undefined) {
-      void this.refreshInPlace();
+      void this.refreshInPlace('attach-cached');
       return;
     }
     this.loadState = 'loading';
     const seq: number = this.loadSeq;
-    const history: Promise<boolean> = this.readSessionCore(sessionId, seq);
+    const history: Promise<HistorySyncResult> = this.readSessionCore(sessionId, seq);
     void this.retainSubscription();
     this.startRuntimeRefresh(sessionId, seq);
     try {
-      if (await history && !this.isStale(seq)) {
+      if (await history === 'ok' && !this.isStale(seq)) {
         this.loadState = 'ready';
       }
     } catch (_err) {
@@ -427,24 +495,35 @@ export class ChatStreamController {
       return;
     }
     this.flushDeltas();
-    this.sessionCache.set(this.cacheTargetKey, this.activeSessionId, {
-      turns: this.turns,
-      rows: this.rows,
+    const snapshot: ChatStreamSessionSnapshot = {
+      turns: this.turns.slice(),
+      rows: this.rows.slice(),
       hasMoreHistory: this.hasMoreHistory,
       runtime: this.runtime,
       pendingApprovals: this.pendingApprovals,
       pendingQuestions: this.pendingQuestions,
       pendingUnsupportedInteractions: this.pendingUnsupportedInteractions,
       historyReconcileRevision: this.historyReconcileRevision,
-      cachedAtMs: Date.now()
-    });
+      cachedAtMs: Date.now(),
+      historyCursor: this.historyCursor,
+      historyBridgeFloor: this.historyBridgeFloor,
+      removedTurnIds: Array.from(this.removedTurnIds)
+    };
+    this.sessionCache.set(this.cacheTargetKey, this.activeSessionId, snapshot);
   }
 
   private applySessionSnapshot(snapshot?: ChatSessionSnapshot): void {
-    this.turns = snapshot?.turns ?? [];
-    this.rows = snapshot?.rows ?? [];
+    this.turns = snapshot !== undefined ? snapshot.turns.slice() : [];
+    this.rows = snapshot !== undefined ? snapshot.rows.slice() : [];
     this.indexRows(this.rows);
+    if (this.turns.length > 0) {
+      this.rebuildRows();
+    }
     this.hasMoreHistory = snapshot?.hasMoreHistory ?? false;
+    const history: ChatStreamSessionSnapshot | undefined = snapshot as ChatStreamSessionSnapshot | undefined;
+    this.historyCursor = history?.historyCursor ?? historyPageStart(this.turns);
+    this.historyBridgeFloor = history?.historyBridgeFloor;
+    this.removedTurnIds = new Set<string>(history?.removedTurnIds ?? []);
     this.historyReconcileRevision = snapshot?.historyReconcileRevision ?? 0;
     this.runtime = snapshot?.runtime ?? new AgentRuntimeState();
     this.queueRuntimeIdle = snapshot !== undefined && this.runtime.status === 'idle';
@@ -515,10 +594,18 @@ export class ChatStreamController {
       if (this.source === source && this.isAttachedTo(source.sessionId)) {
         this.subscription = subscription;
       } else {
-        void subscription.release().catch(() => {});
+        const driver: ChatQueueDriver | undefined = this.backgroundQueues.get(this.sessionKey(source));
+        if (driver?.source === source) {
+          driver.adoptSubscription(subscription);
+        } else {
+          void subscription.release().catch(() => {});
+        }
       }
     } catch (_err) {
-      // REST can still load the current session while its stream reconnects.
+      const driver: ChatQueueDriver | undefined = this.backgroundQueues.get(this.sessionKey(source));
+      if (driver?.source === source) {
+        driver.adoptSubscription();
+      }
     }
   }
 
@@ -544,11 +631,32 @@ export class ChatStreamController {
     }
   }
 
+  private ensureListener(): void {
+    if (this.disposed || this.source === undefined) {
+      return;
+    }
+    this.dataSource.addWsListener(this.listener);
+  }
+
+  private clearRefreshRetryTimer(): void {
+    if (this.refreshRetryTimer >= 0) {
+      clearTimeout(this.refreshRetryTimer);
+      this.refreshRetryTimer = -1;
+    }
+  }
+
+  private logSync(outcome: string, sessionId: string, pageTurns: number, snapshotAt: number): void {
+    hilog.info(CHAT_LOG_DOMAIN, CHAT_LOG_TAG,
+      'sync=%{public}s session=%{public}s page=%{public}d turns=%{public}d rows=%{public}d snap=%{public}d/%{public}d',
+      outcome, sessionId, pageTurns, this.turns.length, this.rows.length, snapshotAt, this.turnsSnapshotRevision);
+  }
+
   private handleConnectionReady(generation: number, reconnected: boolean, sourceHostId?: string): void {
     if (!this.isAttachedTo(this.activeSessionId) || !matchesChatSourceHost(sourceHostId, this.hostId()) ||
       generation <= this.connectionGeneration) {
       return;
     }
+    this.ensureListener();
     this.connectionGeneration = generation;
     this.refreshChannelReadiness();
     if (!reconnected) {
@@ -559,7 +667,7 @@ export class ChatStreamController {
       this.reconnectPending = true;
       return;
     }
-    void this.refreshInPlace();
+    void this.refreshInPlace('reconnect');
   }
 
   private refreshAfterReconnect(): void {
@@ -583,35 +691,43 @@ export class ChatStreamController {
   // commit on their own as soon as they answer. A hanging approval or queue read therefore keeps
   // already-loaded turns off screen for nobody, and each slice carries the revision sampled before it
   // started so a WS update that landed meanwhile wins.
-  private async readSessionCore(sessionId: string, seq: number): Promise<boolean> {
+  private async readSessionCore(sessionId: string, seq: number): Promise<HistorySyncResult> {
     const interactionsAt: number = this.interactionsRevision;
     const snapshotAt: number = this.turnsSnapshotRevision;
-    const startsAt: number = this.turnStartRevision;
+    const turnChangesAt: number = this.turnChangeRevision;
     void this.commitInteractionsWhenReady(sessionId, seq, interactionsAt);
     void this.syncQueue();
     const page: AgentTurnsPage = await this.dataSource.listAgentTurns(sessionId, 'main', undefined,
       HISTORY_PAGE_SIZE, this.hostId());
     if (this.isStale(seq)) {
-      return false;
+      this.logSync('stale', sessionId, page.turns.length, snapshotAt);
+      return 'stale';
     }
     this.flushDeltas();
     if (snapshotAt === this.turnsSnapshotRevision) {
-      this.applyLatestTurns(page.turns, page.hasMore, startsAt);
+      this.applyLatestTurns(page.turns, page.hasMore, turnChangesAt);
       this.rebuildRows();
       this.historyReconcileRevision += 1;
-    } else if (this.hasMoreHistory) {
-      // A newer WS window owns the overlapping turns. REST may extend its older edge.
-      const earliest: number | undefined = this.earliestOrdinal();
-      if (earliest !== undefined && this.mergeEarlierTurns(page.turns, earliest) > 0) {
-        this.hasMoreHistory = page.hasMore;
+      this.logSync('applied', sessionId, page.turns.length, snapshotAt);
+    } else {
+      const start: number | undefined = historyPageStart(page.turns);
+      const cursor: number | undefined = this.historyCursor;
+      const olderSlice: boolean = page.hasMore && this.hasMoreHistory && this.historyBridgeFloor === undefined &&
+        cursor !== undefined && start !== undefined && start < cursor;
+      if (olderSlice) {
+        this.extendHistoryFromLateSnapshot(page);
+        this.logSync('late-extended', sessionId, page.turns.length, snapshotAt);
+      } else {
+        this.mergeLateLatestTurns(page.turns, page.hasMore, turnChangesAt);
         this.rebuildRows();
         this.historyReconcileRevision += 1;
+        this.logSync('late-merged', sessionId, page.turns.length, snapshotAt);
       }
     }
     this.queueHistoryReady = true;
     void this.refreshSubagents();
     this.scheduleAutoSend();
-    return true;
+    return await this.bridgeHistory();
   }
 
   private async refreshSubagents(): Promise<void> {
@@ -720,89 +836,157 @@ export class ChatStreamController {
       state.maxContextTokens <= 0 && state.todos.length === 0 && state.goal === undefined;
   }
 
-  private applyLatestTurns(turns: ConversationTurnState[], hasMore: boolean, startsAt: number): void {
-    const incoming: ConversationTurnState[] = [];
-    for (let i: number = 0; i < turns.length; i++) {
-      const turn: ConversationTurnState = turns[i];
-      if (!this.removedTurnIds.has(this.canonicalTurnKey(turn.turnId))) {
-        incoming.push(turn);
-        this.acknowledgeTurnPrompts(turn);
+  private applyLatestTurns(turns: ConversationTurnState[], hasMore: boolean, turnChangesAt: number): void {
+    const start: number | undefined = historyPageStart(turns);
+    if (start === undefined && hasMore) {
+      return;
+    }
+    const previousCursor: number | undefined = this.historyCursor;
+    const existing: Map<string, ConversationTurnState> = this.turnsById();
+    const overlap: boolean = previousCursor !== undefined && turns.some((turn: ConversationTurnState): boolean => {
+      const old: ConversationTurnState | undefined = existing.get(canonicalChatTurnId(turn.turnId));
+      return old !== undefined && old.ordinal >= previousCursor;
+    });
+    const incoming: ConversationTurnState[] = this.mergeHistoryPage(turns, hasMore ? start : undefined,
+      undefined, turnChangesAt, true);
+    if (start === undefined || !hasMore) {
+      this.historyCursor = start;
+      this.historyBridgeFloor = undefined;
+      this.hasMoreHistory = false;
+    } else if (overlap && previousCursor !== undefined && start >= previousCursor) {
+      // The latest page overlaps the already reconciled range, whose older boundary still owns hasMore.
+    } else {
+      const cachedFloor: number | undefined = historyPageStart(this.turns);
+      this.historyCursor = start;
+      this.historyBridgeFloor = cachedFloor !== undefined && cachedFloor < start ? cachedFloor : undefined;
+      this.hasMoreHistory = true;
+    }
+    if (this.localQueue.hasPending()) {
+      this.localQueue.observeHistory(incoming);
+    } else {
+      for (const turn of incoming) {
+        this.localQueue.acknowledgeTurn(turn);
       }
     }
-    incoming.sort((left: ConversationTurnState, right: ConversationTurnState) => left.ordinal - right.ordinal);
-    const merged: TurnsMergeResult = this.mergeLatestTurns(incoming, hasMore, startsAt);
-    this.turns = merged.turns;
-    const latest: ConversationTurnState | undefined = this.latestAgentTurn(incoming);
-    const mergedLatest: ConversationTurnState | undefined = this.latestAgentTurn(this.turns);
-    if (latest !== undefined && latest.turnId === mergedLatest?.turnId &&
-      (latest.status === 'ended' || mergedLatest.status === 'running')) {
-      this.observeQueueTurn(latest);
-    }
-    if (mergedLatest?.status !== 'running') {
-      if (this.lastCompletedTurnId.length === 0 && mergedLatest !== undefined && mergedLatest.status === 'ended') {
-        this.lastCompletedTurnId = mergedLatest.turnId;
-        this.lastCompletedTurnNumber = mergedLatest.turnNumber ?? -1;
+    const latest: ConversationTurnState | undefined = this.latestAgentTurn(this.turns);
+    if (latest?.status !== 'running') {
+      if (this.lastCompletedTurnId.length === 0 && latest?.status === 'ended') {
+        this.lastCompletedTurnId = latest.turnId;
+        this.lastCompletedTurnNumber = latest.turnNumber ?? -1;
       }
       this.settleStreamingState();
     }
-    // A latest window says nothing about the oldest loaded edge once older pages are in memory; its
-    // `hasMore` used to re-enable the history header right after the user reached the session start.
-    if (merged.olderKept === 0 && (incoming.length > 0 || this.turns.length === 0)) {
-      this.hasMoreHistory = hasMore;
+  }
+
+  private turnsById(): Map<string, ConversationTurnState> {
+    const byId: Map<string, ConversationTurnState> = new Map<string, ConversationTurnState>();
+    for (const turn of this.turns) {
+      byId.set(canonicalChatTurnId(turn.turnId), turn);
+    }
+    return byId;
+  }
+
+  private mergeLateLatestTurns(turns: ConversationTurnState[], hasMore: boolean, turnChangesAt: number): void {
+    const start: number | undefined = historyPageStart(turns);
+    if (start === undefined && hasMore) {
+      return;
+    }
+    const incoming: ConversationTurnState[] = this.mergeHistoryPage(turns, undefined, undefined, turnChangesAt, false, true);
+    if (this.historyCursor === undefined || (start !== undefined && start < this.historyCursor)) {
+      this.historyCursor = start;
+    }
+    if (!hasMore && this.historyBridgeFloor === undefined) {
+      this.hasMoreHistory = false;
+    }
+    if (this.localQueue.hasPending()) {
+      this.localQueue.observeHistory(incoming);
+    } else {
+      for (const turn of incoming) {
+        this.localQueue.acknowledgeTurn(turn);
+      }
+    }
+    const latest: ConversationTurnState | undefined = this.latestAgentTurn(this.turns);
+    if (latest?.status !== 'running') {
+      if (this.lastCompletedTurnId.length === 0 && latest?.status === 'ended') {
+        this.lastCompletedTurnId = latest.turnId;
+        this.lastCompletedTurnNumber = latest.turnNumber ?? -1;
+      }
+      this.settleStreamingState();
     }
   }
 
-  private mergeLatestTurns(incoming: ConversationTurnState[], hasMore: boolean,
-    startsAt: number): TurnsMergeResult {
-    const result: TurnsMergeResult = new TurnsMergeResult();
-    const minIncoming: number = incoming[0]?.ordinal ?? -1;
-    const incomingIds: Set<string> = new Set<string>();
-    for (let i: number = 0; i < incoming.length; i++) {
-      incomingIds.add(this.canonicalTurnKey(incoming[i].turnId));
-    }
-    const kept: ConversationTurnState[] = [];
-    const existingById: Map<string, ConversationTurnState> = new Map<string, ConversationTurnState>();
-    for (let i: number = 0; i < this.turns.length; i++) {
-      const turn: ConversationTurnState = this.turns[i];
-      const turnKey: string = this.canonicalTurnKey(turn.turnId);
-      existingById.set(turnKey, turn);
-      if (incomingIds.has(turnKey)) {
+  private mergeHistoryPage(turns: ConversationTurnState[], start: number | undefined, before: number | undefined,
+    turnChangesAt: number, authoritative: boolean, acceptEndedOverPrior: boolean = false): ConversationTurnState[] {
+    const existing: Map<string, ConversationTurnState> = this.turnsById();
+    const incoming: Map<string, ConversationTurnState> = new Map<string, ConversationTurnState>();
+    for (const source of turns) {
+      const id: string = canonicalChatTurnId(source.turnId);
+      if (id.length === 0 || this.removedTurnIds.has(id) || incoming.has(id) ||
+        (before !== undefined && source.ordinal >= before)) {
         continue;
       }
-      if (hasMore && turn.ordinal < minIncoming) {
-        kept.push(turn);
-        result.olderKept += 1;
-      } else if ((this.turnStarts.get(turn.turnId) ?? 0) > startsAt) {
-        kept.push(turn);
+      const prior: ConversationTurnState | undefined = existing.get(id);
+      if (prior !== undefined && (
+        (this.turnChanges.get(id) ?? 0) > turnChangesAt ||
+        (!authoritative && !(acceptEndedOverPrior && source.status === 'ended' && prior.status !== 'ended')) ||
+        (source.status === 'running' && prior.status === 'ended' && prior.outcome !== undefined)
+      )) {
+        incoming.set(id, prior);
       } else {
-        this.removedTurnIds.add(turnKey);
-        this.turnStarts.delete(turn.turnId);
+        if (prior !== undefined) {
+          source.turnId = prior.turnId;
+          this.carryStreamedContent(source, prior);
+        }
+        incoming.set(id, source);
       }
     }
-    const merged: ConversationTurnState[] = [];
-    for (let i: number = 0; i < incoming.length; i++) {
-      const source: ConversationTurnState = incoming[i];
-      const existing: ConversationTurnState | undefined = existingById.get(this.canonicalTurnKey(source.turnId));
-      if (existing === undefined) {
-        merged.push(source);
-        continue;
+    const merged: ConversationTurnState[] = Array.from(incoming.values());
+    existing.forEach((turn: ConversationTurnState, id: string): void => {
+      if (incoming.has(id)) {
+        return;
       }
-      if (source.status === 'running' && existing.status === 'ended' && existing.outcome !== undefined) {
-        this.carryStreamedContent(existing, source);
-        merged.push(existing);
+      const covered: boolean = (start === undefined || turn.ordinal >= start) &&
+        (before === undefined || turn.ordinal < before);
+      if (!authoritative || !covered || (this.turnChanges.get(id) ?? 0) > turnChangesAt) {
+        merged.push(turn);
       } else {
-        this.carryStreamedContent(source, existing);
-        merged.push(source);
+        this.turnChanges.delete(id);
       }
+    });
+    merged.sort((left: ConversationTurnState, right: ConversationTurnState) => left.ordinal - right.ordinal);
+    this.turns = merged;
+    return Array.from(incoming.values());
+  }
+
+  private extendHistoryFromLateSnapshot(page: AgentTurnsPage): void {
+    const cursor: number | undefined = this.historyCursor;
+    const start: number | undefined = historyPageStart(page.turns);
+    if (!this.hasMoreHistory || this.historyBridgeFloor !== undefined || cursor === undefined ||
+      start === undefined || start >= cursor) {
+      return;
     }
-    const all: ConversationTurnState[] = kept.concat(merged);
-    all.sort((left: ConversationTurnState, right: ConversationTurnState) => left.ordinal - right.ordinal);
-    result.turns = all;
-    return result;
+    const existing: Map<string, ConversationTurnState> = this.turnsById();
+    if (!page.turns.some((turn: ConversationTurnState): boolean =>
+      (existing.get(canonicalChatTurnId(turn.turnId))?.ordinal ?? -1) >= cursor)) {
+      return;
+    }
+    this.mergeHistoryPage(page.turns, start, cursor, 0, false);
+    this.advanceHistoryCursor(start, page.hasMore);
+    this.rebuildRows();
+    this.historyReconcileRevision += 1;
+  }
+
+  private advanceHistoryCursor(start: number | undefined, hasMore: boolean): void {
+    this.historyCursor = start ?? this.historyCursor;
+    this.hasMoreHistory = hasMore;
+    if (!hasMore || (start !== undefined && this.historyBridgeFloor !== undefined && start <= this.historyBridgeFloor)) {
+      this.historyBridgeFloor = undefined;
+    }
   }
 
   private carryStreamedContent(target: ConversationTurnState, previous: ConversationTurnState): void {
     target.turnNumber = target.turnNumber ?? previous.turnNumber;
+    target.turnId = previous.turnId;
     const byId: Map<string, TurnItemState> = new Map<string, TurnItemState>();
     for (let i: number = 0; i < previous.items.length; i++) {
       byId.set(previous.items[i].itemId, previous.items[i]);
@@ -826,14 +1010,18 @@ export class ChatStreamController {
         item.error = rich.error;
         item.note = rich.note;
       }
-      if (rich.text.length > item.text.length) {
-        item.text = rich.text;
+      const row: ChatRowModel | undefined = this.rowIndex.get(chatRowKey(this.activeSessionId, target.turnId, item.itemId));
+      if (row?.finalText !== undefined || (item.status === 'ended' && item.textPresent) ||
+        (item.status !== 'ended' && rich.text.length > item.text.length)) {
+        item.text = row?.finalText ?? (item.status === 'ended' ? item.text : rich.text);
       }
-      if (rich.output.length > item.output.length) {
-        item.output = rich.output;
+      if (row?.finalOutput !== undefined || (item.status === 'ended' && item.outputPresent) ||
+        (item.status !== 'ended' && rich.output.length > item.output.length)) {
+        item.output = row?.finalOutput ?? (item.status === 'ended' ? item.output : rich.output);
       }
-      if (rich.inputText.length > item.inputText.length) {
-        item.inputText = rich.inputText;
+      if (row?.finalInputText !== undefined || (item.status === 'ended' && item.inputTextPresent) ||
+        (item.status !== 'ended' && rich.inputText.length > item.inputText.length)) {
+        item.inputText = row?.finalInputText ?? (item.status === 'ended' ? item.inputText : rich.inputText);
       }
       if (item.inputRawJson.length === 0) {
         item.inputRawJson = rich.inputRawJson;
@@ -882,17 +1070,6 @@ export class ChatStreamController {
     }
   }
 
-  earliestOrdinal(): number | undefined {
-    let earliest: number | undefined = undefined;
-    for (let i: number = 0; i < this.turns.length; i++) {
-      const ordinal: number = this.turns[i].ordinal;
-      if (earliest === undefined || ordinal < earliest) {
-        earliest = ordinal;
-      }
-    }
-    return earliest;
-  }
-
   indexOfRowKey(rowKey: string): number {
     for (let i: number = 0; i < this.rows.length; i++) {
       if (this.rows[i].rowKey === rowKey) {
@@ -902,39 +1079,48 @@ export class ChatStreamController {
     return -1;
   }
 
-  // Older history is fetched with the engine's `before_ordinal` cursor. A failed request keeps
-  // `hasMoreHistory` so the user can retry; a page that adds nothing stops further requests instead
-  // of looping on a stale cursor. `beforeApply` runs immediately before the merged rows replace the
-  // current ones, so the reader's anchor is measured at the instant the list actually changes.
-  async loadEarlierHistory(beforeApply?: () => void): Promise<boolean> {
-    if (this.activeSessionId.length === 0 || this.loadingEarlier || !this.hasMoreHistory) {
-      return false;
+  loadEarlierHistory(beforeApply?: () => void): Promise<boolean> {
+    if (this.earlierPending !== undefined) {
+      return this.earlierPending;
     }
-    const target: string = this.activeSessionId;
-    const earliest: number | undefined = this.earliestOrdinal();
+    const cursor: number | undefined = this.historyCursor;
+    if (this.activeSessionId.length === 0 || !this.hasMoreHistory || cursor === undefined) {
+      return Promise.resolve(false);
+    }
+    const pending: Promise<boolean> = this.readEarlierPage(cursor, beforeApply).finally((): void => {
+      if (this.earlierPending === pending) {
+        this.earlierPending = undefined;
+      }
+    });
+    this.earlierPending = pending;
+    return pending;
+  }
+
+  private async readEarlierPage(cursor: number, beforeApply?: () => void): Promise<boolean> {
     const revision: number = this.attachmentRevision;
-    if (earliest === undefined) {
-      return false;
-    }
+    const turnChangesAt: number = this.turnChangeRevision;
+    const seq: number = ++this.earlierSeq;
     this.loadingEarlier = true;
     this.earlierError = '';
-    this.earlierSeq += 1;
-    const seq: number = this.earlierSeq;
-    let added: number = 0;
     try {
-      const page: AgentTurnsPage = await this.dataSource.listAgentTurns(target, 'main', earliest,
+      const page: AgentTurnsPage = await this.dataSource.listAgentTurns(this.activeSessionId, 'main', cursor,
         HISTORY_PAGE_SIZE, this.hostId());
-      if (!this.isCurrentAttachment(revision) || seq !== this.earlierSeq) {
+      if (!this.isCurrentAttachment(revision) || !this.hasMoreHistory || this.historyCursor !== cursor) {
         return false;
       }
-      if (beforeApply !== undefined) {
-        beforeApply();
+      const valid: ConversationTurnState[] = page.turns.filter((turn: ConversationTurnState): boolean =>
+        turn.ordinal < cursor);
+      const start: number | undefined = historyPageStart(valid);
+      if (start === undefined && page.hasMore) {
+        this.earlierError = '更早的历史加载失败，可重试。';
+        return false;
       }
-      added = this.mergeEarlierTurns(page.turns, earliest);
-      this.hasMoreHistory = added > 0 && page.hasMore;
-      if (added > 0) {
-        this.rebuildRows();
-      }
+      beforeApply?.();
+      this.flushDeltas();
+      this.mergeHistoryPage(valid, page.hasMore ? start : undefined, cursor, turnChangesAt, true);
+      this.advanceHistoryCursor(start, page.hasMore);
+      this.rebuildRows();
+      return start !== undefined;
     } catch (_err) {
       if (this.isCurrentAttachment(revision) && seq === this.earlierSeq) {
         this.earlierError = '更早的历史加载失败，可重试。';
@@ -945,32 +1131,50 @@ export class ChatStreamController {
         this.loadingEarlier = false;
       }
     }
-    return added > 0;
   }
 
-  private mergeEarlierTurns(incoming: ConversationTurnState[], beforeOrdinal: number): number {
-    const known: Set<string> = new Set<string>();
-    for (let i: number = 0; i < this.turns.length; i++) {
-      known.add(this.canonicalTurnKey(this.turns[i].turnId));
+  private bridgeHistory(): Promise<HistorySyncResult> {
+    if (this.historyBridgeFloor === undefined) {
+      return Promise.resolve<HistorySyncResult>('ok');
     }
-    const additions: ConversationTurnState[] = [];
-    for (let i: number = 0; i < incoming.length; i++) {
-      const turn: ConversationTurnState = incoming[i];
-      const turnKey: string = this.canonicalTurnKey(turn.turnId);
-      if (turnKey.length === 0 || known.has(turnKey) || this.removedTurnIds.has(turnKey) ||
-        turn.ordinal >= beforeOrdinal) {
-        continue;
+    if (this.historyBridgePending !== undefined) {
+      return this.historyBridgePending;
+    }
+    const pending: Promise<HistorySyncResult> = this.readHistoryBridge().finally((): void => {
+      if (this.historyBridgePending === pending) {
+        this.historyBridgePending = undefined;
       }
-      known.add(turnKey);
-      additions.push(turn);
+    });
+    this.historyBridgePending = pending;
+    return pending;
+  }
+
+  private async readHistoryBridge(): Promise<HistorySyncResult> {
+    const revision: number = this.attachmentRevision;
+    const requested: Set<number> = new Set<number>();
+    while (this.isCurrentAttachment(revision) && this.historyBridgeFloor !== undefined) {
+      const cursor: number | undefined = this.historyCursor;
+      if (cursor === undefined || requested.has(cursor)) {
+        this.historySyncNotice = '电脑端历史同步失败，可重试';
+        this.logSync('bridge-invalid-cursor', this.activeSessionId, 0, this.turnsSnapshotRevision);
+        return 'stale';
+      }
+      requested.add(cursor);
+      const advanced: boolean = await this.loadEarlierHistory();
+      if (!this.isCurrentAttachment(revision)) {
+        return 'stale';
+      }
+      if (!advanced && this.historyCursor === cursor && this.historyBridgeFloor !== undefined) {
+        this.historySyncNotice = '电脑端历史同步失败，可重试';
+        return 'retryable';
+      }
+      this.historyReconcileRevision += 1;
     }
-    if (additions.length === 0) {
-      return 0;
+    if (!this.isCurrentAttachment(revision)) {
+      return 'stale';
     }
-    const merged: ConversationTurnState[] = this.turns.concat(additions);
-    merged.sort((left: ConversationTurnState, right: ConversationTurnState) => left.ordinal - right.ordinal);
-    this.turns = merged;
-    return additions.length;
+    this.historySyncNotice = '';
+    return 'ok';
   }
 
   async cancelCurrentTurn(): Promise<boolean> {
@@ -1050,9 +1254,9 @@ export class ChatStreamController {
     this.localQueue.enqueue(draft);
     const turn: ConversationTurnState | undefined = this.latestAgentTurn(this.turns);
     if (turn?.status === 'running') {
-      this.localQueue.watchTurn(turn.turnId);
+      this.localQueue.observeTurn(turn);
     } else if (runtimeBusy) {
-      this.localQueue.markAwaitingActiveRun();
+      this.localQueue.markAwaitingActiveRun(turn);
     }
     return true;
   }
@@ -1073,16 +1277,6 @@ export class ChatStreamController {
     }
   }
 
-  private acknowledgeTurnPrompts(turn: ConversationTurnState): void {
-    for (const item of turn.items) {
-      if (item.type === 'user_message') {
-        for (const promptId of item.promptIds) {
-          this.localQueue.acknowledge(promptId);
-        }
-      }
-    }
-  }
-
   private latestAgentTurn(turns: ConversationTurnState[]): ConversationTurnState | undefined {
     for (let i: number = turns.length - 1; i >= 0; i--) {
       if (turns[i].kind === 'agent') {
@@ -1092,16 +1286,32 @@ export class ChatStreamController {
     return undefined;
   }
 
-  private observeQueueTurn(turn: ConversationTurnState): void {
-    if (turn.kind !== 'agent') {
+  private refreshQueueOutcome(reconcileIdle: boolean = false): void {
+    const source: RemoteSourceSnapshot | undefined = this.source;
+    if (source === undefined || this.queueTurnRead !== undefined ||
+      (!this.localQueue.needsTurnOutcome() && !reconcileIdle)) {
       return;
     }
-    if (turn.status === 'running') {
-      this.localQueue.watchTurn(turn.turnId);
-    } else {
-      this.localQueue.completeTurn(turn);
-      this.scheduleAutoSend();
-    }
+    const revision: number = this.attachmentRevision;
+    const turnChangesAt: number = this.turnChangeRevision;
+    const snapshotsAt: number = this.turnsSnapshotRevision;
+    const pending: Promise<void> = source.source.listAgentTurns(source.sessionId, 'main', undefined,
+      HISTORY_PAGE_SIZE, source.hostId).then((page: AgentTurnsPage): void => {
+      if (this.isCurrentAttachment(revision) && turnChangesAt === this.turnChangeRevision &&
+        snapshotsAt === this.turnsSnapshotRevision) {
+        this.localQueue.observeHistory(page.turns.filter((turn: ConversationTurnState): boolean =>
+          !this.removedTurnIds.has(canonicalChatTurnId(turn.turnId))));
+        if (reconcileIdle) {
+          this.refreshRuntime();
+        }
+        this.scheduleAutoSend();
+      }
+    }).catch((): void => {}).finally((): void => {
+      if (this.queueTurnRead === pending) {
+        this.queueTurnRead = undefined;
+      }
+    });
+    this.queueTurnRead = pending;
   }
 
   private scheduleAutoSend(): void {
@@ -1121,37 +1331,25 @@ export class ChatStreamController {
   }
 
   async sendLocalQueued(promptId: string, automatic: boolean = false): Promise<boolean> {
-    if (!this.isAttachedTo(this.activeSessionId) || !this.channelCanWrite) {
+    const source: RemoteSourceSnapshot | undefined = this.source;
+    if (source === undefined || !this.isAttachedTo(this.activeSessionId) || !this.channelCanWrite) {
       return false;
     }
-    const sessionId: string = this.activeSessionId;
-    const revision: number = this.attachmentRevision;
     const queue: LocalSessionPromptQueue = this.localQueue;
-    const ds: IRemoteDataSource = this.dataSource;
+    const binding: string = this.bindingKey;
     const steer: boolean = !automatic && (this.isStreaming || this.hasRunningTurns());
-    const turnRevAtSend: number = this.turnStartRevision;
     const hint: string = steer ? '排队消息插队失败，请重试' : '排队消息发送失败，可手动重试';
-    const sent: boolean = await queue.deliver(promptId, async (draft: LocalPromptDraft): Promise<boolean> => {
+    const sent: boolean = await queue.deliver(promptId, (draft: LocalPromptDraft): Promise<boolean> => {
       this.invalidateQueueConfirmation();
-      const result: PromptQueueItem = steer
-        ? await ds.steerPrompt(sessionId, draft.request, draft.hostId)
-        : await ds.submitPrompt(sessionId, draft.request, draft.hostId);
-      if (promptAccepted(result)) {
-        return true;
-      }
-      // A terminal response is cached by prompt_id. Only an uncertain transport failure
-      // should retry the same remote request; the locally editable draft keeps its identity.
-      draft.request.promptId = util.generateRandomUUID();
-      return false;
-    }, hint);
-    if (this.isCurrentAttachment(revision)) {
-      if (sent && !steer && this.turnStartRevision === turnRevAtSend) {
+      if (!steer) {
         this.queueRuntimeIdle = false;
-        if (queue.hasPending()) {
-          queue.markAwaitingActiveRun();
-        }
       }
+      return sendBoundLocalPrompt(source, draft, steer);
+    }, hint, !steer);
+    if (this.isAttachedTo(source.sessionId) && this.localQueue === queue && this.bindingKey === binding) {
       void this.syncQueue();
+    } else {
+      this.backgroundQueues.get(binding)?.wake();
     }
     return sent;
   }
@@ -1213,11 +1411,40 @@ export class ChatStreamController {
   }
 
   detach(): void {
+    this.backgroundQueues.forEach((driver: ChatQueueDriver): void => driver.dispose());
     this.releaseSessionBinding();
     this.applySessionSnapshot();
   }
 
-  private releaseSessionBinding(): void {
+  private retainBackgroundQueue(): void {
+    const source: RemoteSourceSnapshot | undefined = this.source;
+    const binding: string = this.bindingKey;
+    if (source === undefined || !this.localQueue.needsDriver() || !this.isQueueTargetCurrent(source, binding)) {
+      return;
+    }
+    const queue: LocalSessionPromptQueue = this.localQueue;
+    const driver: ChatQueueDriver = new ChatQueueDriver(source, queue,
+      (): boolean => this.isQueueTargetCurrent(source, binding),
+      (): void => {
+        if (this.backgroundQueues.get(binding) === driver) {
+          this.backgroundQueues.delete(binding);
+        }
+      }, (): void => {
+        if (this.isAttachedTo(source.sessionId) && this.localQueue === queue && this.bindingKey === binding) {
+          void this.syncQueue();
+        } else {
+          this.backgroundQueues.get(binding)?.wake();
+        }
+      });
+    this.backgroundQueues.set(binding, driver);
+    driver.start(this.subscription, this.subscriptionPending !== undefined);
+    this.subscription = undefined;
+  }
+
+  private releaseSessionBinding(keepQueue: boolean = false): void {
+    if (keepQueue) {
+      this.retainBackgroundQueue();
+    }
     this.disposed = true;
     this.loadSeq += 1;
     this.earlierSeq += 1;
@@ -1228,10 +1455,16 @@ export class ChatStreamController {
       this.autoSendTimer = -1;
     }
     this.clearIdleFallbackTimer();
+    this.clearRefreshRetryTimer();
     this.source?.source.removeWsListener(this.listener);
     void this.subscription?.release().catch(() => {});
     this.subscription = undefined;
     this.subscriptionPending = undefined;
+    this.refreshPending = undefined;
+    this.earlierPending = undefined;
+    this.historyBridgePending = undefined;
+    this.historyCursor = undefined;
+    this.historyBridgeFloor = undefined;
     this.source = undefined;
     this.connectionGeneration = -1;
     this.reconnectPending = false;
@@ -1245,11 +1478,12 @@ export class ChatStreamController {
     this.queueRuntimeIdle = false;
     this.queueConnectionReady = true;
     this.queueHistoryReady = false;
+    this.queueTurnRead = undefined;
     this.channelReadinessState = 'ready';
     this.channelCanWrite = true;
     this.channelBlockReason = '';
     this.invalidateQueueConfirmation();
-    this.turnStarts.clear();
+    this.turnChanges.clear();
     this.historySyncNotice = '';
     this.isRefreshing = false;
     this.removedTurnIds.clear();
@@ -1277,30 +1511,72 @@ export class ChatStreamController {
 
   // Same-session refresh that never tears down the live WS subscription and never blanks the list.
   // Existing rows stay mounted so scroll position, ReasoningCard expansion and liveOutput survive.
-  async refreshInPlace(): Promise<void> {
-    if (this.loadState === 'loading' || !this.isAttachedTo(this.activeSessionId)) {
-      return;
+  refreshInPlace(reason: string = 'direct', allowRetry: boolean = true): Promise<void> {
+    if (this.refreshPending !== undefined) {
+      return this.refreshPending;
     }
+    if (this.loadState === 'loading' || !this.isAttachedTo(this.activeSessionId)) {
+      if (this.loadState !== 'loading' && this.activeSessionId.length > 0) {
+        this.logSync(`skip-detached:${reason}`, this.activeSessionId, 0, this.turnsSnapshotRevision);
+      }
+      return Promise.resolve();
+    }
+    this.ensureListener();
+    this.clearRefreshRetryTimer();
+    hilog.info(CHAT_LOG_DOMAIN, CHAT_LOG_TAG,
+      'refresh start reason=%{public}s session=%{public}s turns=%{public}d rows=%{public}d',
+      reason, this.activeSessionId, this.turns.length, this.rows.length);
+    const pending: Promise<void> = this.refreshAttachedSession(reason, allowRetry).finally((): void => {
+      if (this.refreshPending === pending) {
+        this.refreshPending = undefined;
+      }
+    });
+    this.refreshPending = pending;
+    return pending;
+  }
+
+  private async refreshAttachedSession(reason: string, allowRetry: boolean): Promise<void> {
     const target: string = this.activeSessionId;
     const seq: number = ++this.loadSeq;
     this.isRefreshing = true;
     this.queueHistoryReady = false;
     this.invalidateQueueConfirmation();
-    const history: Promise<boolean> = this.readSessionCore(target, seq);
+    const history: Promise<HistorySyncResult> = this.readSessionCore(target, seq);
     void this.retainSubscription();
     this.startRuntimeRefresh(target, seq);
     try {
-      if (await history && !this.isStale(seq)) {
+      const result: HistorySyncResult = await history;
+      if (this.isStale(seq)) {
+        return;
+      }
+      if (result === 'ok') {
         this.historySyncNotice = '';
         this.errorText = '';
         this.loadState = 'ready';
+      } else if (result === 'retryable') {
+        this.handleRefreshFailure('bridge-retryable', reason, target, seq, allowRetry);
       }
     } catch (_err) {
-      // A soft refresh failure leaves the current rows and subscription in place.
+      if (!this.isStale(seq)) {
+        this.handleRefreshFailure('error', reason, target, seq, allowRetry);
+      }
     } finally {
       if (!this.isStale(seq)) {
         this.isRefreshing = false;
       }
+    }
+  }
+
+  private handleRefreshFailure(outcome: string, reason: string, target: string, seq: number, allowRetry: boolean): void {
+    this.historySyncNotice = '电脑端历史同步失败，可重试';
+    this.logSync(`${outcome}:${reason}`, target, 0, this.turnsSnapshotRevision);
+    if (allowRetry && this.refreshRetryTimer < 0) {
+      this.refreshRetryTimer = setTimeout((): void => {
+        this.refreshRetryTimer = -1;
+        if (!this.isStale(seq)) {
+          void this.refreshInPlace(`${reason}-retry`, false);
+        }
+      }, REFRESH_RETRY_DELAY_MS);
     }
   }
 
@@ -1500,14 +1776,20 @@ export class ChatStreamController {
       return;
     }
     this.flushDeltas();
+    const frameMax: number = maxTurnOrdinal(frame.turns);
+    const localMax: number = maxTurnOrdinal(this.turns);
+    if (frameMax >= 0 && localMax > frameMax) {
+      this.mergeHistoryPage(frame.turns, undefined, undefined, this.turnChangeRevision, false);
+      this.rebuildRows();
+      this.historyReconcileRevision += 1;
+      this.logSync('stale-prefix-merged', frame.sessionId, frame.turns.length, this.turnsSnapshotRevision);
+      return;
+    }
     this.turnsSnapshotRevision += 1;
     this.historySyncNotice = '';
-    this.applyLatestTurns(frame.turns, frame.hasMore, this.turnStartRevision);
+    this.applyLatestTurns(frame.turns, frame.hasMore, this.turnChangeRevision);
+    void this.bridgeHistory();
     void this.refreshSubagents();
-    const latestTurn: ConversationTurnState | undefined = this.latestAgentTurn(this.turns);
-    if (latestTurn !== undefined) {
-      this.observeQueueTurn(latestTurn);
-    }
     this.queueHistoryReady = true;
     if (!this.hasRunningTurns() && !this.hasRunningItems() && this.queueRuntimeIdle &&
       this.localQueue.hasPending() && !this.queueIdleConfirmed) {
@@ -1528,17 +1810,18 @@ export class ChatStreamController {
   }
 
   private removeTurns(removed: string[]): void {
+    this.localQueue.removeTurns(removed);
     const removedKeys: Set<string> = new Set<string>();
     for (const turnId of removed) {
-      const key: string = this.canonicalTurnKey(turnId);
+      const key: string = canonicalChatTurnId(turnId);
       this.removedTurnIds.add(key);
       removedKeys.add(key);
     }
     this.turns = this.turns.filter((turn: ConversationTurnState) => {
-      if (!removedKeys.has(this.canonicalTurnKey(turn.turnId))) {
+      if (!removedKeys.has(canonicalChatTurnId(turn.turnId))) {
         return true;
       }
-      this.turnStarts.delete(turn.turnId);
+      this.turnChanges.delete(canonicalChatTurnId(turn.turnId));
       return false;
     });
     this.rebuildRows();
@@ -1550,18 +1833,24 @@ export class ChatStreamController {
       return;
     }
     const snapshot: WsTurnMetadataSnapshot = frame.turn;
-    if (this.removedTurnIds.has(this.canonicalTurnKey(snapshot.turnId))) {
+    if (this.removedTurnIds.has(canonicalChatTurnId(snapshot.turnId))) {
       return;
     }
     this.invalidateQueueConfirmation();
+    const key: string = canonicalChatTurnId(snapshot.turnId);
     let target: ConversationTurnState | undefined = this.findTurn(snapshot.turnId);
+    if (frame.type === 'turn.started' && target?.status === 'ended' && target.outcome !== undefined) {
+      return;
+    }
+    this.turnChanges.set(key, ++this.turnChangeRevision);
     if (target === undefined) {
-      this.turnStarts.set(snapshot.turnId, ++this.turnStartRevision);
       target = new ConversationTurnState();
       target.turnId = snapshot.turnId;
       target.ordinal = snapshot.ordinal;
-      this.turns.push(target);
-      this.turns.sort((a: ConversationTurnState, b: ConversationTurnState) => a.ordinal - b.ordinal);
+      const nextTurns: ConversationTurnState[] = this.turns.slice();
+      nextTurns.push(target);
+      nextTurns.sort((a: ConversationTurnState, b: ConversationTurnState) => a.ordinal - b.ordinal);
+      this.turns = nextTurns;
     }
     target.kind = snapshot.kind;
     target.status = snapshot.status;
@@ -1598,12 +1887,8 @@ export class ChatStreamController {
       this.flushDeltas();
       this.rebuildRows();
     }
-    if (this.latestAgentTurn(this.turns)?.turnId === target.turnId) {
-      if (frame.type === 'turn.started') {
-        this.localQueue.watchTurn(target.turnId);
-      }
-      this.observeQueueTurn(target);
-    }
+    this.localQueue.observeTurn(target);
+    this.scheduleAutoSend();
     if (frame.type === 'turn.ended') {
       // Buffered deltas belong to this turn and must land on the rows before the rebuild reads the
       // snapshot, otherwise the final frames are dropped on the floor.
@@ -1641,6 +1926,7 @@ export class ChatStreamController {
     if (turn === undefined) {
       return;
     }
+    this.turnChanges.set(canonicalChatTurnId(turn.turnId), ++this.turnChangeRevision);
     if (frame.clearRetry === true) {
       turn.retry = undefined;
     } else if (frame.retry !== undefined) {
@@ -1688,6 +1974,7 @@ export class ChatStreamController {
         return;
       }
       this.refreshRuntime();
+      this.refreshQueueOutcome(true);
       void this.syncQueue();
     }, QUEUE_IDLE_FALLBACK_DELAY_MS);
   }
@@ -1733,6 +2020,7 @@ export class ChatStreamController {
       return;
     }
     const item: TurnItemState = frame.item;
+    this.turnChanges.set(canonicalChatTurnId(turn.turnId), ++this.turnChangeRevision);
     const rowKey: string = chatRowKey(this.activeSessionId, turn.turnId, item.itemId);
     const existingRow: ChatRowModel | undefined = this.findStreamRow(rowKey);
     let existingIndex: number = -1;
@@ -1745,15 +2033,22 @@ export class ChatStreamController {
     if (existingIndex < 0) {
       turn.items = turn.items.concat([item]);
     } else {
+      const prior: TurnItemState = turn.items[existingIndex];
+      if (frame.type === 'item.started' && prior.status === 'ended' && (prior.outcome !== undefined ||
+        prior.endedAt.length > 0 || existingRow?.finalText !== undefined || existingRow?.finalOutput !== undefined ||
+        existingRow?.finalInputText !== undefined)) {
+        return;
+      }
       turn.items[existingIndex] = item;
     }
     if (item.type === 'user_message' || item.type === 'system') {
       if (item.type === 'user_message') {
-        for (const promptId of item.promptIds) {
-          this.localQueue.acknowledge(promptId);
-        }
+        this.localQueue.acknowledgeItem(item);
       }
       this.flushDeltas();
+      if (frame.type === 'item.ended' && existingRow !== undefined) {
+        existingRow.applyItem(item, true, true);
+      }
       this.rebuildRows();
       this.streamTick += 1;
       if (frame.type === 'item.ended') {
@@ -1765,27 +2060,22 @@ export class ChatStreamController {
       const wasRunning: boolean = existingRow.status === 'running';
       const previousStage: ToolCallStage = existingRow.toolStage;
       const content: RowContentSnapshot = snapshotRowContent(existingRow);
-      if (frame.type === 'item.ended') {
-        if (item.output.length > 0) {
-          // Authoritative tool output replaces the streamed tail; a buffered 'output' delta would
-          // duplicate it inside combinedOutput.
+      const finalFrame: boolean = frame.type === 'item.ended';
+      if (finalFrame) {
+        if (item.textPresent || item.text.length > 0) {
+          this.clearBufferedField(rowKey, 'text');
+        }
+        if (item.inputTextPresent || item.inputText.length > 0) {
+          this.clearBufferedField(rowKey, 'input_text');
+        }
+        if (item.outputPresent || item.output.length > 0) {
           this.clearBufferedField(rowKey, 'output');
-          existingRow.liveOutput = '';
         }
-        if (item.text.length > 0) {
-          // The ending frame carries the authoritative text, so a buffered 'text' delta would be
-          // appended a second time. Drop it; only flush fields the snapshot does not override.
-          this.flushBufferedRowExcept(rowKey, 'text');
-        } else {
-          // No authoritative text in the ending frame: keep the buffered tail, then merge.
-          this.flushBufferedRow(rowKey);
-        }
+        this.flushBufferedRow(rowKey);
       }
-      // `keepStream` keeps whichever copy of the text / tool payload is longer, so neither the ending
-      // frame nor a late snapshot can shorten what is already on screen.
       existingRow.sessionId = this.activeSessionId;
       existingRow.hostId = this.hostId();
-      existingRow.applyItem(item, true);
+      existingRow.applyItem(item, true, finalFrame);
       this.syncItemContent(item, existingRow);
       if (frame.type === 'item.ended' && wasRunning && existingRow.kind === 'reasoning' &&
         item.durationMs === undefined && existingRow.reasoningStoppedMs === 0 &&
@@ -1822,7 +2112,7 @@ export class ChatStreamController {
     row.ordinal = turn.ordinal;
     row.rowKey = rowKey;
     row.turnNumber = turn.turnNumber ?? -1;
-    row.applyItem(item);
+    row.applyItem(item, false, frame.type === 'item.ended');
     if (row.kind === 'reasoning' && row.isRunning && row.reasoningStartedMs === 0) {
       // Without `started_at` or `created_at` the trace would degrade to 「思考过程」 once it ends;
       // this is the only moment that still knows when it actually began.
@@ -1851,13 +2141,13 @@ export class ChatStreamController {
   // The row may keep a longer streamed copy than the frame carried; the turn snapshot has to agree,
   // otherwise the next `rebuildRows()` would feed the row a shorter placeholder again.
   private syncItemContent(item: TurnItemState, row: ChatRowModel): void {
-    if (row.text.length > item.text.length) {
+    if (row.finalText !== undefined || row.text.length > item.text.length) {
       item.text = row.text;
     }
-    if (row.toolInput.length > item.inputText.length) {
+    if (row.finalInputText !== undefined || row.toolInput.length > item.inputText.length) {
       item.inputText = row.toolInput;
     }
-    if (row.toolOutput.length > item.output.length) {
+    if (row.finalOutput !== undefined || row.toolOutput.length > item.output.length) {
       item.output = row.toolOutput;
     }
     if (item.toolName.length === 0) {
@@ -1900,6 +2190,9 @@ export class ChatStreamController {
     if (row === undefined) {
       return;
     }
+    if (resolvedTurn !== undefined) {
+      this.turnChanges.set(canonicalChatTurnId(resolvedTurn.turnId), ++this.turnChangeRevision);
+    }
     const patch: WsToolCallItemPatch = frame.set;
     const content: RowContentSnapshot = snapshotRowContent(row);
     // A patch carries the whole field, so a buffered delta for that same field would be appended a
@@ -1925,10 +2218,10 @@ export class ChatStreamController {
     if (patch.stage !== undefined) {
       row.toolStage = patch.stage;
     }
-    if (patch.inputText !== undefined) {
+    if (patch.inputText !== undefined && row.finalInputText === undefined) {
       row.toolInput = patch.inputText;
     }
-    if (patch.output !== undefined) {
+    if (patch.output !== undefined && row.finalOutput === undefined) {
       row.toolOutput = patch.output;
       row.liveOutput = '';
     }
@@ -1975,7 +2268,7 @@ export class ChatStreamController {
     }
     // The turn snapshot settles from `turn.items`, so the patch has to land there before the
     // streaming state is re-evaluated; otherwise an implicitly ended item keeps the agent "running".
-    this.syncItemPatch(frame.turnId, frame.itemId, patch);
+    this.syncItemPatch(frame.turnId, frame.itemId, patch, row);
     if (patch.startedAt !== undefined && patch.endedAt !== undefined) {
       row.status = 'ended';
       this.settleStreamingState();
@@ -1998,7 +2291,7 @@ export class ChatStreamController {
 
   // `turn.items` is the source every rebuild reads, so a patch that only touched the row would be
   // lost the next time the turn list is regenerated.
-  private syncItemPatch(turnId: string, itemId: string, patch: WsToolCallItemPatch): void {
+  private syncItemPatch(turnId: string, itemId: string, patch: WsToolCallItemPatch, row: ChatRowModel): void {
     const turn: ConversationTurnState | undefined = this.findTurn(turnId);
     if (turn === undefined) {
       return;
@@ -2024,10 +2317,10 @@ export class ChatStreamController {
       if (patch.stage !== undefined) {
         item.stage = patch.stage;
       }
-      if (patch.inputText !== undefined) {
+      if (patch.inputText !== undefined && row.finalInputText === undefined) {
         item.inputText = patch.inputText;
       }
-      if (patch.output !== undefined) {
+      if (patch.output !== undefined && row.finalOutput === undefined) {
         item.output = patch.output;
       }
       if (patch.error !== undefined) {
@@ -2110,6 +2403,14 @@ export class ChatStreamController {
     if (row === undefined) {
       return;
     }
+    if ((frame.field === 'text' && row.finalText !== undefined) ||
+      (frame.field === 'input_text' && row.finalInputText !== undefined) ||
+      (frame.field === 'output' && row.finalOutput !== undefined)) {
+      return;
+    }
+    if (resolvedTurn !== undefined) {
+      this.turnChanges.set(canonicalChatTurnId(resolvedTurn.turnId), ++this.turnChangeRevision);
+    }
     const bufferKey: string = `${rowKey}::${frame.field}`;
     const existing: DeltaEntry | undefined = this.deltaBuffer.get(bufferKey);
     if (existing === undefined) {
@@ -2182,25 +2483,6 @@ export class ChatStreamController {
     }
   }
 
-  private flushBufferedRowExcept(rowKey: string, skippedField: string): void {
-    const pending: DeltaEntry[] = [];
-    const stale: string[] = [];
-    this.deltaBuffer.forEach((entry: DeltaEntry, key: string) => {
-      if (entry.rowKey === rowKey) {
-        stale.push(key);
-        if (entry.field !== skippedField) {
-          pending.push(entry);
-        }
-      }
-    });
-    for (let i = 0; i < stale.length; i++) {
-      this.deltaBuffer.delete(stale[i]);
-    }
-    for (let i = 0; i < pending.length; i++) {
-      this.applyDelta(pending[i]);
-    }
-  }
-
   private applyDelta(entry: DeltaEntry): void {
     const row: ChatRowModel | undefined = this.rowIndex.get(entry.rowKey);
     if (row === undefined || entry.text.length === 0) {
@@ -2244,9 +2526,10 @@ export class ChatStreamController {
     }
     const turn: ConversationTurnState | undefined = this.findTurn(frame.turnId);
     if (turn !== undefined) {
+      this.turnChanges.set(canonicalChatTurnId(turn.turnId), ++this.turnChangeRevision);
       turn.items = turn.items.filter((item: TurnItemState) => item.itemId !== frame.itemId);
     }
-    const rowKey: string = chatRowKey(this.activeSessionId, frame.turnId, frame.itemId);
+    const rowKey: string = chatRowKey(this.activeSessionId, turn?.turnId ?? frame.turnId, frame.itemId);
     if (!this.rowIndex.has(rowKey)) {
       return;
     }
@@ -2292,7 +2575,7 @@ export class ChatStreamController {
         this.settleStreamingState();
         if (next.status === 'idle') {
           const latest: ConversationTurnState | undefined = this.latestAgentTurn(this.turns);
-          this.localQueue.noteRuntimeIdle(latest);
+          this.refreshQueueOutcome();
           this.recordNormalTurnCompletion(latest);
         }
         if (wasRunning) {
@@ -2300,6 +2583,9 @@ export class ChatStreamController {
         }
         void this.syncQueue();
       }
+    }
+    if (frame.compacting === false) {
+      this.scheduleAutoSend();
     }
   }
 
@@ -2309,6 +2595,8 @@ export class ChatStreamController {
       const turn: ConversationTurnState = this.turns[t];
       if (turn.status === 'running') {
         turn.status = 'ended';
+        turn.outcome = undefined;
+        this.turnChanges.set(canonicalChatTurnId(turn.turnId), ++this.turnChangeRevision);
         changed = true;
       }
       for (let i = 0; i < turn.items.length; i++) {
@@ -2503,17 +2791,9 @@ export class ChatStreamController {
     return this.rowIndex.get(rowKey);
   }
 
-  private canonicalTurnKey(turnId: string): string {
-    if (turnId.length > 1 && turnId.startsWith('t') && /^[0-9]+$/.test(turnId.substring(1))) {
-      return turnId.substring(1);
-    }
-    return turnId;
-  }
-
   private findTurn(turnId: string): ConversationTurnState | undefined {
     for (let i = 0; i < this.turns.length; i++) {
-      const candidate: string = this.turns[i].turnId;
-      if (candidate === turnId || candidate === `t${turnId}` || `t${candidate}` === turnId) {
+      if (canonicalChatTurnId(this.turns[i].turnId) === canonicalChatTurnId(turnId)) {
         return this.turns[i];
       }
     }

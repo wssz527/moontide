@@ -166,14 +166,6 @@ export struct WorkspaceWorkbenchPanel {
     this.refreshSleepingState();
   }
 
-  // 会话/工作区在别处发生变更（新建会话、切换工作区、外部改动上报）时，工作区三页签要重新取数，
-  // 否则用户在侧栏建完会话再打开工作区仍会看到旧目录与旧 Diff。
-  @Monitor('focus.lastSessionMutationSeq', 'focus.lastWorkspaceMutationSeq')
-  onWorkspaceMutation(): void {
-    this.refreshSleepingState();
-    this.refreshSeq += 1;
-  }
-
   private backfillSleepReason(): void {
     if (this.sleeping && this.healthSleepReason.length === 0) {
       const reason: string = this.focus.connectionHealthReason;
@@ -199,6 +191,20 @@ export struct WorkspaceWorkbenchPanel {
   }
 
   private handleServerFrame(frame: WsServerFrame): void {
+    if (frame.type === 'session') {
+      if (this.focus.activeSessionId.length > 0 && frame.session.id === this.focus.activeSessionId &&
+        frame.updateKind === 'work') {
+        this.refreshSeq += 1;
+      }
+      return;
+    }
+    if (frame.type === 'workspace') {
+      if (this.focus.activeWorkspaceId.length > 0 && frame.workspace.id === this.focus.activeWorkspaceId &&
+        frame.workspace.hostId === this.focus.activeHostId) {
+        this.refreshSeq += 1;
+      }
+      return;
+    }
     if (frame.type === 'task.output') {
       const outputFrame: WsTaskOutputFrame = frame;
       if (outputFrame.sessionId === this.focus.activeSessionId) {
@@ -523,6 +529,7 @@ export struct WorkspaceWorkbenchPanel {
           actionLabel: this.reconnectBusy ? '正在重新探活…' : '重新连接',
           secondaryActionLabel: '切到示例电脑',
           isDark: this.focus.isDarkTheme(),
+          fontScale: this.prefs.appFontScale,
           onAction: () => {
             this.reconnect();
           },

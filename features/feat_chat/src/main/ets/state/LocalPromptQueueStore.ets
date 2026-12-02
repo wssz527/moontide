@@ -5,7 +5,9 @@ import {
   RemoteApiError,
   RemoteErrorCode,
   RemoteSourceSnapshot,
-  SubmitPromptRequest
+  SubmitPromptRequest,
+  TurnItemState,
+  WsTurnMetadataSnapshot
 } from '@kimi/core_network';
 import { ComposerChip, promptContentPreview, promptPreview } from '../models/ChatComposerModels';
 
@@ -15,6 +17,10 @@ export function chatAccountKey(source: RemoteSourceSnapshot): string {
 
 export function chatTargetKey(source: RemoteSourceSnapshot, localOrigin: string = ''): string {
   return JSON.stringify([chatAccountKey(source), source.deviceId, source.hostId, localOrigin]);
+}
+
+export function canonicalChatTurnId(turnId: string): string {
+  return /^t[0-9]+$/.test(turnId) ? turnId.substring(1) : turnId;
 }
 
 export const EXPIRED_ATTACHMENT_NOTICE: string = '附件暂存已过期，请重新添加';
@@ -85,9 +91,12 @@ export class LocalSessionPromptQueue {
   private directPromptId: string = '';
   private inFlight?: LocalPromptDraft;
   private confirmInFlight?: () => void;
-  private watchedTurnId: string = '';
+  private observedTurnId: string = '';
+  private observedOrdinal: number = -1;
+  private observedTerminal: boolean = false;
   private completedTurnId: string = '';
   private awaitingActiveCompletion: boolean = false;
+  private autoPaused: boolean = false;
 
   hasPending(): boolean {
     return this.drafts.length > 0 || this.sendingId.length > 0;
@@ -103,7 +112,8 @@ export class LocalSessionPromptQueue {
       this.drafts = this.drafts.filter((draft: LocalPromptDraft) => draft.id !== id);
       this.notice = '';
       if (!this.hasPending()) {
-        this.pauseAutoSend();
+        this.clearAutoSend();
+        this.autoPaused = false;
       }
     }
     return found;
@@ -131,65 +141,117 @@ export class LocalSessionPromptQueue {
     }
   }
 
-  markAwaitingActiveRun(turnId: string = ''): void {
-    if (!this.hasPending()) {
+  markAwaitingActiveRun(previous?: ConversationTurnState): void {
+    if (!this.hasPending() || this.autoPaused || this.awaitingActiveCompletion || this.completedTurnId.length > 0) {
       return;
+    }
+    if (previous !== undefined && previous.status === 'ended' && previous.ordinal >= this.observedOrdinal) {
+      this.observedTurnId = canonicalChatTurnId(previous.turnId);
+      this.observedOrdinal = previous.ordinal;
+      this.observedTerminal = true;
     }
     this.awaitingActiveCompletion = true;
-    if (turnId.length > 0 && this.watchedTurnId !== turnId) {
-      this.watchedTurnId = turnId;
-      this.completedTurnId = '';
-    }
   }
 
-  watchTurn(turnId: string): void {
-    if (this.hasPending() && turnId.length > 0 && this.watchedTurnId !== turnId) {
-      this.watchedTurnId = turnId;
+  observeTurn(turn: ConversationTurnState | WsTurnMetadataSnapshot): void {
+    if (!this.hasPending() || this.autoPaused || turn.kind !== 'agent' || turn.turnId.length === 0) {
+      return;
+    }
+    const id: string = canonicalChatTurnId(turn.turnId);
+    const same: boolean = id === this.observedTurnId;
+    if (!same && turn.ordinal < this.observedOrdinal) {
+      return;
+    }
+    const normal: boolean = turn.outcome === 'completed' && turn.endReason === undefined && turn.error === undefined;
+    if (same && this.observedTerminal) {
+      if (this.completedTurnId === id && turn.status === 'ended' && turn.outcome !== undefined && !normal) {
+        this.pauseAutoSend();
+      }
+      return;
+    }
+    if (turn.status === 'running' || (turn.outcome === undefined &&
+      (this.awaitingActiveCompletion || this.completedTurnId.length > 0))) {
+      this.observedTurnId = id;
+      this.observedOrdinal = turn.ordinal;
+      this.observedTerminal = false;
       this.awaitingActiveCompletion = true;
       this.completedTurnId = '';
-    }
-  }
-
-  completeTurn(turn: ConversationTurnState): void {
-    if (!this.hasPending() || turn.status !== 'ended' || turn.outcome === undefined) {
-      return;
-    }
-    const matchesWatched: boolean = this.watchedTurnId === turn.turnId || this.completedTurnId === turn.turnId;
-    const matchesUnboundRun: boolean = this.watchedTurnId.length === 0 && this.awaitingActiveCompletion;
-    if (!matchesWatched && !matchesUnboundRun) {
-      return;
-    }
-    this.watchedTurnId = '';
-    this.awaitingActiveCompletion = false;
-    this.completedTurnId = turn.outcome === 'completed' && turn.endReason === undefined &&
-      turn.error === undefined ? turn.turnId : '';
-  }
-
-  noteRuntimeIdle(latestTurn?: ConversationTurnState): void {
-    if (!this.hasPending()) {
-      return;
-    }
-    if (latestTurn !== undefined && latestTurn.status === 'ended' && latestTurn.outcome !== undefined) {
-      this.completeTurn(latestTurn);
-      return;
-    }
-    if (this.watchedTurnId.length === 0 && this.awaitingActiveCompletion) {
+    } else if (this.awaitingActiveCompletion || this.completedTurnId.length > 0) {
+      this.observedTurnId = id;
+      this.observedOrdinal = turn.ordinal;
+      this.observedTerminal = true;
       this.awaitingActiveCompletion = false;
-      this.completedTurnId = '__runtime_idle__';
+      if (normal) {
+        this.completedTurnId = id;
+      } else {
+        this.pauseAutoSend();
+      }
     }
+  }
+
+  observeHistory(turns: ConversationTurnState[]): void {
+    const ordered: ConversationTurnState[] = turns.slice().sort((a: ConversationTurnState, b: ConversationTurnState) =>
+      a.ordinal - b.ordinal);
+    const hasAnchor: boolean = this.observedTurnId.length > 0;
+    let latest: ConversationTurnState | undefined = undefined;
+    for (const turn of ordered) {
+      this.acknowledgeTurn(turn);
+      if (turn.kind === 'agent') {
+        latest = turn;
+        if (hasAnchor && turn.status === 'ended') {
+          this.observeTurn(turn);
+        }
+      }
+    }
+    if (latest !== undefined && (!hasAnchor || latest.status === 'running')) {
+      this.observeTurn(latest);
+    }
+  }
+
+  acknowledgeTurn(turn: ConversationTurnState): void {
+    for (const item of turn.items) {
+      if (item.type === 'user_message') {
+        this.acknowledgeItem(item);
+      }
+    }
+  }
+
+  acknowledgeItem(item: TurnItemState): void {
+    for (const promptId of item.promptIds) {
+      this.acknowledge(promptId);
+    }
+  }
+
+  needsTurnOutcome(): boolean {
+    return this.hasPending() && this.awaitingActiveCompletion && !this.autoPaused;
+  }
+
+  needsDriver(): boolean {
+    return this.needsTurnOutcome() || this.autoSendHead() !== undefined || this.sendingId.length > 0;
+  }
+
+  removeTurns(ids: string[]): void {
+    if (ids.some((id: string): boolean => canonicalChatTurnId(id) === this.observedTurnId)) {
+      this.pauseAutoSend();
+    }
+  }
+
+  private clearAutoSend(): void {
+    this.completedTurnId = '';
+    this.awaitingActiveCompletion = false;
   }
 
   pauseAutoSend(): void {
-    this.watchedTurnId = '';
-    this.completedTurnId = '';
-    this.awaitingActiveCompletion = false;
+    this.clearAutoSend();
+    this.autoPaused = this.hasPending();
   }
 
   autoSendHead(): LocalPromptDraft | undefined {
     return this.completedTurnId.length > 0 && this.sendingId.length === 0 ? this.drafts[0] : undefined;
   }
 
-  async deliver(id: string, send: (draft: LocalPromptDraft) => Promise<boolean>, errorMessage: string): Promise<boolean> {
+  async deliver(id: string, send: (draft: LocalPromptDraft) => Promise<boolean>, errorMessage: string,
+    waitForNextRun: boolean = false): Promise<boolean> {
     if (this.sendingId.length > 0) {
       return false;
     }
@@ -199,6 +261,10 @@ export class LocalSessionPromptQueue {
     }
     this.sendingId = id;
     this.completedTurnId = '';
+    if (waitForNextRun) {
+      this.autoPaused = false;
+      this.awaitingActiveCompletion = true;
+    }
     const draft: LocalPromptDraft = this.drafts[index];
     this.inFlight = draft;
     const before: LocalPromptDraft[] = this.drafts.slice(0, index);
@@ -222,13 +288,14 @@ export class LocalSessionPromptQueue {
     this.confirmInFlight = undefined;
     this.sendingId = '';
     if (!sent) {
-      this.pauseAutoSend();
       const restoreAt: number = this.drafts.findIndex((queued: LocalPromptDraft) => before.indexOf(queued) < 0);
       const insertAt: number = restoreAt >= 0 ? restoreAt : this.drafts.length;
       this.drafts = this.drafts.slice(0, insertAt).concat([draft], this.drafts.slice(insertAt));
       this.notice = notice;
-    } else if (this.drafts.length === 0) {
       this.pauseAutoSend();
+    } else if (this.drafts.length === 0) {
+      this.clearAutoSend();
+      this.autoPaused = false;
     }
     return sent;
   }

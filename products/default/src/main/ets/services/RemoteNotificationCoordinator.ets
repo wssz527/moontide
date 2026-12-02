@@ -8,14 +8,17 @@ import {
   ApprovalRiskLevel,
   ConnectionHealthListener,
   ConnectionHealthState,
+  ConversationTurnState,
   DataSourceProvider,
   InteractionState,
   IRemoteDataSource,
   RemoteApiError,
   RemoteErrorCode,
   RemoteSourceSnapshot,
+  SessionActivity,
   SessionListResponse,
   SessionSummary,
+  TaskState,
   TurnOutcome,
   WorkspaceFocusStore,
   WsEventListener,
@@ -41,6 +44,9 @@ const SESSION_FIELDS: string[] = ['focus.activeSessionId', 'focus.activeHostId']
 const LIVE_VIEW_STATUS_FIELDS: string[] = ['focus.liveViewRuntimeStatus', 'focus.liveViewStatusDetail'];
 const MAX_SEEN_EVENTS: number = 512;
 const RECONCILE_CONCURRENCY: number = 4;
+const MAX_RECONCILE_PAGES: number = 20;
+const COMPLETION_WINDOW_MS: number = 10000;
+const MAX_INDIVIDUAL_COMPLETIONS: number = 3;
 const LISTENER_RETRY_DELAY_MS: number = 5000;
 const MONITOR_ERROR_MESSAGES: string[] = [
   'the target is illegal. The target must be an instance of @ObservedV2 (with at least one @Trace inside) or @ComponentV2.',
@@ -87,16 +93,29 @@ class SessionActivityState {
   hostId: string = '';
   title: string = '';
   running: boolean = false;
-  backgroundTasks: boolean = false;
+  activity?: SessionActivity;
+  cycleActive: boolean = false;
+  turnEnded: boolean = false;
+  idlePendingConfirmed: boolean = false;
   awaitingReconnectSummary: boolean = false;
+  archived: boolean = false;
+  readonly detachedTasks: Set<string> = new Set();
+  readonly endedTasks: Set<string> = new Set();
+  summaryInFlight?: Promise<void>;
+  summaryRequested: boolean = false;
   turnId: string = '';
   outcome?: TurnOutcome;
+  summaryOutcome?: TurnOutcome;
+  lastTurnEndAt: number = 0;
   lastActivityAt: number = 0;
   lastSummaryAt: number = 0;
-  lastInteractionClearAt: number = 0;
+  lastLifecycleAt: number = 0;
   snapshotInFlight?: Promise<void>;
   snapshotRequested: boolean = false;
   activityRevision: number = 0;
+  taskRevision: number = 0;
+  allowSummaryOutcome: boolean = true;
+  hasSettledActivity: boolean = false;
   interactionRevision: number = 0;
 }
 
@@ -112,6 +131,18 @@ class SessionReconciliation {
   }
 }
 
+class RecentCompletion {
+  readonly id: number;
+  readonly aggregated: boolean;
+  completedAt: number;
+
+  constructor(id: number, aggregated: boolean, completedAt: number) {
+    this.id = id;
+    this.aggregated = aggregated;
+    this.completedAt = completedAt;
+  }
+}
+
 class PendingNotification {
   readonly id: number = nextNotificationId();
   readonly nonce: string = util.generateRandomUUID();
@@ -123,6 +154,9 @@ class PendingNotification {
   publishing: boolean = false;
   published: boolean = false;
   responding: boolean = false;
+  decisionFailed: boolean = false;
+  decisionBlocked: boolean = false;
+  needsRepublish: boolean = false;
   expireTimer: number = -1;
 
   constructor(route: NotificationSessionRoute, interaction: InteractionState) {
@@ -138,7 +172,7 @@ class PendingNotification {
 
   allowsDirectDecision(): boolean {
     const req = this.interaction.approvalRequest;
-    return this.interaction.kind === 'approval' && this.interaction.status === 'pending' &&
+    return !this.decisionBlocked && this.interaction.kind === 'approval' && this.interaction.status === 'pending' &&
       req !== undefined && (req.toolName.trim().length > 0 || req.action.trim().length > 0) &&
       this.risk === 'normal';
   }
@@ -167,6 +201,8 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
   private readonly pending: Map<string, PendingNotification> = new Map();
   private readonly resolvedInteractions: Set<string> = new Set();
   private readonly endedTurns: Set<string> = new Set();
+  private readonly recentCompletions: Map<string, RecentCompletion> = new Map();
+  private readonly completionPublications: Map<number, Promise<void>> = new Map();
   private readonly listenerCleanup: Map<string, () => void> = new Map();
   private readonly failedListeners: Set<string> = new Set();
   private listenerRetryTimer: number = -1;
@@ -350,11 +386,9 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
   }
 
   onFrame(frame: WsServerFrame, sourceHostId?: string): void {
-    if (!this.started) {
-      return;
-    }
-    if (frame.type !== 'session' && frame.type !== 'interaction' && frame.type !== 'agent' &&
-      frame.type !== 'turn.started' && frame.type !== 'turn.ended' && frame.type !== 'turns') {
+    if (!this.started || (frame.type !== 'session' && frame.type !== 'interaction' && frame.type !== 'agent' &&
+      frame.type !== 'turn.started' && frame.type !== 'turn.ended' && frame.type !== 'turns' &&
+      frame.type !== 'task' && frame.type !== 'task.list')) {
       return;
     }
     this.syncTarget();
@@ -363,67 +397,118 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       return;
     }
     const state: SessionActivityState | undefined = this.findSession(frame.sessionId, undefined, sourceHostId);
-    if (state === undefined) {
+    if (state === undefined || state.archived) {
       return;
     }
     if (frame.type === 'interaction') {
       state.interactionRevision = ++this.stateRevision;
-      if (state.snapshotInFlight !== undefined) {
-        state.snapshotRequested = true;
+      state.idlePendingConfirmed = false;
+      if (state.snapshotInFlight !== undefined || state.activity === 'idle' && frame.interaction.status === 'ended') {
+        void this.fetchPendingInteractions(frame.sessionId, state);
       }
-      this.handleInteraction(frame.sessionId, state, frame.interaction, frame.eventCreatedAt);
-      this.refreshPresentations();
-      return;
-    }
-    const timestamp: number = Date.parse(frame.eventCreatedAt) || 0;
-    if (frame.agentId !== 'main' || timestamp < state.lastActivityAt) {
-      return;
-    }
-    if (frame.type === 'turns') {
-      const active = frame.turns.find((turn) => turn.kind === 'agent' && turn.status === 'running');
-      if (active === undefined || this.endedTurns.has(this.eventKey(frame.sessionId, active.turnId)) ||
-        (state.running && state.turnId === active.turnId)) {
+      this.handleInteraction(frame.sessionId, state, frame.interaction);
+    } else if (frame.type === 'task' || frame.type === 'task.list') {
+      const tasks: TaskState[] = frame.type === 'task' ? [frame.task] : frame.tasks;
+      for (const task of tasks) {
+        this.handleDetachedTask(frame.sessionId, state, task);
+      }
+      this.settleActivity(frame.sessionId, state);
+    } else if (frame.agentId === 'main') {
+      const timestamp: number = Date.parse(frame.eventCreatedAt) || 0;
+      if (timestamp > 0 && timestamp < state.lastActivityAt) {
         return;
       }
-      this.markRunning(state, active.turnId);
-    } else if (frame.type === 'agent') {
-      if (frame.status === undefined) {
-        return;
-      }
-      if (frame.status === 'running' && frame.compacting !== true && !state.running) {
-        this.markRunning(state);
-      } else if (frame.status !== 'running' && state.running && !state.backgroundTasks &&
-        !state.awaitingReconnectSummary) {
-        this.finishSession(frame.sessionId, state, frame.eventCreatedAt);
-      } else {
-        return;
-      }
-    } else if (frame.turn.kind === 'agent') {
-      const turnKey: string = this.eventKey(frame.sessionId, frame.turn.turnId);
-      if (this.endedTurns.has(turnKey)) {
-        return;
-      }
-      if (frame.type === 'turn.started' && frame.turn.status === 'running') {
-        this.markRunning(state, frame.turn.turnId);
-      } else if (frame.type === 'turn.ended') {
-        rememberEvent(this.endedTurns, turnKey);
-        if (!state.running || (state.turnId.length > 0 && state.turnId !== frame.turn.turnId)) {
+      if (frame.type === 'agent') {
+        if (frame.status !== 'running' || frame.compacting === true || state.running ||
+          (timestamp > 0 && timestamp <= state.lastSummaryAt)) {
           return;
         }
-        state.outcome = frame.turn.outcome;
-        if (state.backgroundTasks) {
+        this.startMainTurn(state, '', timestamp);
+      } else if (frame.type === 'turns') {
+        const active = frame.turns.find(turn => turn.kind === 'agent' && turn.status === 'running');
+        if (active === undefined || this.hasSeenTurn(frame.sessionId, active.turnId) ||
+          (state.cycleActive && state.turnId === active.turnId)) {
           return;
         }
-        this.finishSession(frame.sessionId, state, frame.eventCreatedAt);
-      } else {
-        return;
+        this.startMainTurn(state, active.turnId, Date.parse(active.startedAt) || timestamp);
+      } else if (frame.turn.kind === 'agent' && frame.turn.turnId.length > 0) {
+        const turnId: string = this.normalizedTurnId(frame.turn.turnId);
+        if (this.hasSeenTurn(frame.sessionId, turnId)) {
+          return;
+        }
+        if (frame.type === 'turn.started' && frame.turn.status === 'running') {
+          if (state.cycleActive && state.turnId === turnId) {
+            return;
+          }
+          this.startMainTurn(state, turnId, timestamp);
+        } else if (frame.type === 'turn.ended' && frame.turn.status === 'ended' && state.cycleActive &&
+          (state.turnId.length === 0 || state.turnId === turnId)) {
+          state.turnId = turnId;
+          state.turnEnded = true;
+          state.outcome = frame.turn.outcome;
+          state.lastTurnEndAt = timestamp;
+          state.activityRevision = ++this.stateRevision;
+          if (state.activity === 'idle' && timestamp > 0 && timestamp <= state.lastSummaryAt) {
+            this.settleActivity(frame.sessionId, state);
+            if (!state.idlePendingConfirmed) {
+              void this.fetchPendingInteractions(frame.sessionId, state);
+            }
+          } else if (state.activity !== 'background' && this.online) {
+            this.reconcileActivity(frame.sessionId, state);
+          }
+        }
       }
-    } else {
-      return;
     }
-    state.lastActivityAt = timestamp;
-    state.activityRevision = ++this.stateRevision;
     this.refreshPresentations();
+  }
+
+  private normalizedTurnId(turnId: string): string {
+    return /^t\d+$/.test(turnId) ? turnId.slice(1) : turnId;
+  }
+
+  private hasSeenTurn(sessionId: string, turnId: string): boolean {
+    return this.endedTurns.has(this.eventKey(sessionId, this.normalizedTurnId(turnId)));
+  }
+
+  private startMainTurn(state: SessionActivityState, turnId: string, timestamp: number): void {
+    state.turnId = this.normalizedTurnId(turnId);
+    state.allowSummaryOutcome = true;
+    state.outcome = undefined;
+    state.summaryOutcome = undefined;
+    state.turnEnded = false;
+    state.lastTurnEndAt = 0;
+    state.running = true;
+    state.cycleActive = true;
+    state.activity = 'turn';
+    state.idlePendingConfirmed = false;
+    state.lastActivityAt = Math.max(state.lastActivityAt, timestamp);
+    state.activityRevision = ++this.stateRevision;
+  }
+
+  private handleDetachedTask(sessionId: string, state: SessionActivityState, task: TaskState): void {
+    if (task.taskId.length === 0 || ((task.sessionId ?? '').length > 0 && task.sessionId !== sessionId)) {
+      return;
+    }
+    if (task.status === 'ended') {
+      rememberEvent(state.endedTasks, task.taskId);
+      if (state.detachedTasks.delete(task.taskId)) {
+        state.taskRevision = ++this.stateRevision;
+      }
+    } else if (task.detached && task.status === 'running' && !state.endedTasks.has(task.taskId)) {
+      if (state.activity === 'idle' && (Date.parse(task.startedAt) || 0) < state.lastSummaryAt && !state.cycleActive) {
+        return;
+      }
+      if (!state.cycleActive) {
+        state.allowSummaryOutcome = false;
+        state.turnEnded = false;
+        state.outcome = undefined;
+        state.lastTurnEndAt = 0;
+        state.cycleActive = true;
+      }
+      state.detachedTasks.add(task.taskId);
+      state.taskRevision = ++this.stateRevision;
+      state.running = true;
+    }
   }
 
   private readTargetKey(): string {
@@ -453,7 +538,7 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       this.connectionRevision += 1;
       if (this.ds.getMode() !== 'mock_demo') {
         for (const session of this.sessions.values()) {
-          if (session.running) {
+          if (session.cycleActive || session.running) {
             session.awaitingReconnectSummary = true;
           }
         }
@@ -505,7 +590,7 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     const tracked: SessionReconciliation[] = [];
     const trackedIds: Set<string> = new Set();
     for (const entry of this.sessions) {
-      if (entry[1].running || entry[1].snapshotInFlight !== undefined || pendingIds.has(entry[0])) {
+      if (entry[1].cycleActive || entry[1].running || entry[1].snapshotInFlight !== undefined || pendingIds.has(entry[0])) {
         tracked.push(new SessionReconciliation(entry[0], entry[1]));
         trackedIds.add(entry[0]);
       }
@@ -514,27 +599,46 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     const updated: Set<string> = new Set();
     this.sessionsUpdatedDuringDiscovery = updated;
     try {
-      const result: SessionListResponse = await this.ds.listSessions({ busy: true, includeHosts: true });
-      if (!isCurrent()) {
-        return;
-      }
-      for (const host of result.unavailableHosts) {
-        unavailableHosts.add(host.hostId);
-      }
-      for (const summary of result.items) {
-        if (summary.id.length === 0 || unavailableHosts.has(summary.hostId)) {
-          continue;
+      let pageToken: string = '';
+      let pages: number = 0;
+      const seenTokens: Set<string> = new Set();
+      do {
+        const result: SessionListResponse = await this.ds.listSessions({ busy: true, includeHosts: true, pageSize: 50,
+          pageToken: pageToken.length > 0 ? pageToken : undefined });
+        if (!isCurrent()) {
+          return;
         }
-        summaries.set(summary.id, summary);
-        if (!trackedIds.has(summary.id) && !updated.has(summary.id) && !summary.archived &&
-          (summary.activity !== 'idle' || summary.pendingInteraction !== 'none')) {
-          const state: SessionActivityState | undefined = this.findSession(summary.id, summary);
-          if (state !== undefined && state.hostId === summary.hostId) {
-            tracked.push(new SessionReconciliation(summary.id, state));
-            trackedIds.add(summary.id);
+        for (const host of result.unavailableHosts) {
+          unavailableHosts.add(host.hostId);
+        }
+        for (const summary of result.items) {
+          if (summary.id.length === 0 || unavailableHosts.has(summary.hostId)) {
+            continue;
+          }
+          const previous: SessionSummary | undefined = summaries.get(summary.id);
+          if (previous !== undefined && previous.hostId !== summary.hostId) {
+            continue;
+          }
+          summaries.set(summary.id, summary);
+          if (!trackedIds.has(summary.id) && !updated.has(summary.id) && !summary.archived) {
+            const state: SessionActivityState | undefined = this.findSession(summary.id, summary);
+            if (state !== undefined && state.hostId === summary.hostId) {
+              tracked.push(new SessionReconciliation(summary.id, state));
+              trackedIds.add(summary.id);
+            }
           }
         }
-      }
+        pages += 1;
+        pageToken = result.hasMore ? result.nextPageToken ?? '' : '';
+        if (pageToken.length > 0 && pages >= MAX_RECONCILE_PAGES) {
+          hilog.warn(0x0000, NOTIFICATION_LOG_TAG, 'Busy session discovery reached the %{public}d page limit', pages);
+          break;
+        }
+        if (pageToken.length > 0 && seenTokens.has(pageToken)) {
+          break;
+        }
+        seenTokens.add(pageToken);
+      } while (pageToken.length > 0);
     } catch (_error) {
     } finally {
       this.sessionsUpdatedDuringDiscovery = undefined;
@@ -573,30 +677,77 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     if (!canApply()) {
       return;
     }
-    state.awaitingReconnectSummary = false;
-    const archived: boolean = summary === undefined || summary.archived;
     if (state.activityRevision <= revision) {
-      state.title = summary?.title || state.title;
-      state.backgroundTasks = !archived && summary?.activity === 'background';
-      if (archived || summary?.activity === 'idle') {
-        state.outcome = summary?.lastTurnOutcome ?? state.outcome;
-        this.completeActivity(entry.id, state);
-      } else {
-        this.markRunning(state);
+      if (summary === undefined || summary.archived) {
+        this.archiveSession(entry.id, state);
+        this.refreshPresentations();
+        return;
       }
+      const timestamp: number = Date.parse(summary.updatedAt) || 0;
+      if (summary.activityReported !== false) {
+        if (state.awaitingReconnectSummary && state.taskRevision <= revision && summary.activity === 'idle') {
+          state.detachedTasks.clear();
+        }
+        state.awaitingReconnectSummary = false;
+        this.applySessionActivity(state, summary, Math.max(timestamp, state.lastSummaryAt, state.lastTurnEndAt));
+      }
+      state.title = summary.title || state.title;
     }
-    const interactionsUnchanged: boolean = state.interactionRevision <= revision;
-    const noPendingInteraction: boolean = archived || summary?.pendingInteraction === 'none';
-    const shouldRefreshInteractions: boolean = !interactionsUnchanged || !noPendingInteraction;
-    if (!shouldRefreshInteractions) {
-      state.interactionRevision = ++this.stateRevision;
-      state.snapshotRequested = false;
-      this.clearSessionInteractions(entry.id);
+    if (state.archived) {
+      return;
     }
     this.refreshPresentations();
-    if (shouldRefreshInteractions) {
+    if (this.needsTurnHistory(state)) {
+      void this.reconcileTurnOutcome(entry, canApply);
+    }
+    if (state.interactionRevision > revision || summary?.pendingInteractionReported === false ||
+      summary?.pendingInteraction !== 'none' || this.hasPending(entry.id) || state.cycleActive && state.activity === 'idle') {
       await this.fetchPendingInteractions(entry.id, state);
     }
+  }
+
+  private needsTurnHistory(state: SessionActivityState): boolean {
+    return state.cycleActive && state.activity === 'idle' && state.turnId.length > 0 && !state.turnEnded;
+  }
+
+  private async reconcileTurnOutcome(entry: SessionReconciliation, canApply: () => boolean): Promise<void> {
+    const state: SessionActivityState = entry.state;
+    const turnId: string = state.turnId;
+    const revision: number = state.activityRevision;
+    try {
+      const page = await this.ds.listAgentTurns(entry.id, 'main', undefined, 20, entry.hostId);
+      if (!canApply() || state.activityRevision !== revision || !this.needsTurnHistory(state)) {
+        return;
+      }
+      const turn: ConversationTurnState | undefined = page.turns.find((candidate: ConversationTurnState): boolean =>
+        candidate.kind === 'agent' && candidate.status === 'ended' && this.normalizedTurnId(candidate.turnId) === turnId);
+      if (turn !== undefined) {
+        state.turnEnded = true;
+        state.outcome = turn.outcome;
+        this.settleActivity(entry.id, state);
+        this.refreshPresentations();
+      }
+    } catch (_error) {
+    }
+  }
+
+  private reconcileActivity(sessionId: string, state: SessionActivityState): void {
+    if (state.summaryInFlight !== undefined) {
+      state.summaryRequested = true;
+      return;
+    }
+    const generation: number = this.targetGeneration;
+    const connection: number = this.connectionRevision;
+    const revision: number = this.stateRevision;
+    state.summaryRequested = false;
+    state.summaryInFlight = this.reconcileSession(new SessionReconciliation(sessionId, state), undefined, revision,
+      () => this.isCurrentTarget(generation) && this.connectionRevision === connection).finally((): void => {
+      state.summaryInFlight = undefined;
+      if (state.summaryRequested && state.cycleActive && state.turnEnded && state.activity !== 'background' &&
+        this.isCurrentTarget(generation) && this.connectionRevision === connection) {
+        this.reconcileActivity(sessionId, state);
+      }
+    });
   }
 
   private needsNotificationPermission(): boolean {
@@ -651,6 +802,8 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     this.pending.clear();
     this.sessions.clear();
     this.endedTurns.clear();
+    this.recentCompletions.clear();
+    this.completionPublications.clear();
     this.resolvedInteractions.clear();
     this.focus.hasRunningSession = false;
   }
@@ -661,6 +814,9 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
 
   private findSession(sessionId: string, summary?: SessionSummary, sourceHostId?: string): SessionActivityState | undefined {
     const known: SessionActivityState | undefined = this.sessions.get(sessionId);
+    if (sessionId.length === 0) {
+      return undefined;
+    }
     if (known !== undefined) {
       return sourceHostId === undefined || sourceHostId === known.hostId ? known : undefined;
     }
@@ -685,80 +841,146 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     const summarySource: string | undefined = sourceHostId === '' ? summary.hostId : sourceHostId;
     const state: SessionActivityState | undefined = this.findSession(summary.id, summary, summarySource);
     const timestamp: number = Date.parse(frame.eventCreatedAt) || 0;
-    if (state === undefined || timestamp < state.lastSummaryAt) {
+    if (state === undefined || (timestamp > 0 && timestamp < state.lastLifecycleAt)) {
       return;
     }
-    this.sessionsUpdatedDuringDiscovery?.add(summary.id);
-    state.lastSummaryAt = timestamp;
-    state.hostId = summarySource ?? summary.hostId;
     state.title = summary.title || state.title;
-    if (frame.change === 'deleted' || frame.change === 'archived') {
-      this.clearSessionInteractions(summary.id, frame.eventCreatedAt);
-      this.sessions.delete(summary.id);
+    if (frame.updateKind === 'meta') {
+      return;
+    }
+    if (frame.change !== 'updated' || summary.activityReported !== false || summary.pendingInteractionReported !== false) {
+      this.sessionsUpdatedDuringDiscovery?.add(summary.id);
+    }
+    if (frame.change === 'deleted' || frame.change === 'archived' || summary.archived) {
+      state.lastLifecycleAt = Math.max(state.lastLifecycleAt, state.lastSummaryAt, timestamp);
+      this.archiveSession(summary.id, state);
     } else {
-      if (timestamp >= state.lastActivityAt) {
-        state.awaitingReconnectSummary = false;
-        state.activityRevision = ++this.stateRevision;
-        state.backgroundTasks = summary.activity === 'background';
-        if (summary.activity !== 'idle') {
-          this.markRunning(state);
-        } else if (state.running && summary.pendingInteraction === 'none') {
-          state.outcome = summary.lastTurnOutcome ?? state.outcome;
-          this.finishSession(summary.id, state, frame.eventCreatedAt);
+      if (state.archived) {
+        if ((frame.change !== 'restored' && frame.change !== 'created') || timestamp < state.lastLifecycleAt) {
+          return;
         }
-        state.lastActivityAt = timestamp;
+        state.archived = false;
+        state.lastLifecycleAt = timestamp;
       }
-      if (summary.pendingInteraction !== 'none') {
+      const reportsPending: boolean = summary.pendingInteractionReported !== false;
+      if (reportsPending && (timestamp === 0 || timestamp >= state.lastActivityAt)) {
+        if (summary.pendingInteraction !== 'none') {
+          state.idlePendingConfirmed = false;
+        }
+      }
+      if (frame.updateKind === 'work' && state.cycleActive && summary.activity === 'idle' &&
+        summary.lastTurnOutcome === 'interrupted' && summary.pendingInteractionReported === true &&
+        (timestamp === 0 || timestamp >= state.lastSummaryAt)) {
+        this.clearSessionInteractions(summary.id);
+        state.turnEnded = true;
+        state.outcome = 'interrupted';
+        state.lastTurnEndAt = Math.max(state.lastActivityAt, timestamp);
+        state.activityRevision = ++this.stateRevision;
+      } else if (frame.updateKind === 'work' && state.cycleActive && !state.turnEnded && summary.activity === 'idle' &&
+        (summary.lastTurnOutcome === 'completed' || summary.lastTurnOutcome === 'failed') &&
+        (timestamp === 0 || timestamp >= state.lastActivityAt)) {
+        state.turnEnded = true;
+        state.outcome = summary.lastTurnOutcome;
+        state.lastTurnEndAt = Math.max(state.lastActivityAt, timestamp);
+        state.activityRevision = ++this.stateRevision;
+      }
+      if (timestamp > 0 && timestamp < state.lastTurnEndAt) {
+        this.refreshPresentations();
+        return;
+      }
+      const currentSummary: boolean = timestamp === 0 || timestamp >= state.lastSummaryAt;
+      if (currentSummary && summary.activityReported !== false &&
+        (timestamp === 0 || timestamp >= state.lastActivityAt)) {
+        state.awaitingReconnectSummary = false;
+        this.applySessionActivity(state, summary, timestamp);
+        if (this.needsTurnHistory(state) && this.online) {
+          this.reconcileActivity(summary.id, state);
+        }
+      }
+      if (currentSummary && (reportsPending || state.activity === 'idle' && state.cycleActive)) {
         state.interactionRevision = ++this.stateRevision;
-        void this.fetchPendingInteractions(summary.id, state);
-      } else if (timestamp >= state.lastInteractionClearAt) {
-        state.interactionRevision = ++this.stateRevision;
-        state.snapshotRequested = false;
-        state.lastInteractionClearAt = timestamp;
-        this.clearSessionInteractions(summary.id, frame.eventCreatedAt);
+        if (state.snapshotInFlight !== undefined || state.activity === 'idle' && state.cycleActive ||
+          reportsPending && (summary.pendingInteraction !== 'none' || this.hasPending(summary.id))) {
+          void this.fetchPendingInteractions(summary.id, state);
+        }
       }
     }
     this.refreshPresentations();
   }
 
-  private markRunning(state: SessionActivityState, turnId: string = ''): void {
-    if (!state.running || (turnId.length > 0 && state.turnId !== turnId)) {
-      state.turnId = turnId;
-      state.outcome = undefined;
-    }
-    state.running = true;
-  }
-
-  private finishSession(sessionId: string, state: SessionActivityState, timestamp: string): void {
-    if (!state.running) {
+  private applySessionActivity(state: SessionActivityState, summary: SessionSummary, timestamp: number): void {
+    if ((timestamp > 0 && timestamp < state.lastActivityAt) || timestamp > 0 && timestamp < state.lastSummaryAt) {
       return;
     }
-    state.interactionRevision = ++this.stateRevision;
-    state.snapshotRequested = false;
-    state.lastInteractionClearAt = Math.max(state.lastInteractionClearAt, Date.parse(timestamp) || 0);
-    this.clearSessionInteractions(sessionId, timestamp);
-    this.completeActivity(sessionId, state);
+    if (summary.activity !== 'idle') {
+      if (!state.cycleActive) {
+        state.cycleActive = true;
+        state.allowSummaryOutcome = !state.hasSettledActivity;
+        state.turnEnded = false;
+        state.outcome = undefined;
+        state.lastTurnEndAt = 0;
+      }
+      if (summary.activity === 'turn') {
+        state.allowSummaryOutcome = true;
+      }
+      state.running = true;
+    }
+    state.activity = summary.activity;
+    state.summaryOutcome = summary.lastTurnOutcome;
+    state.idlePendingConfirmed = false;
+    state.lastSummaryAt = Math.max(state.lastSummaryAt, timestamp);
+    state.activityRevision = ++this.stateRevision;
   }
 
-  private completeActivity(sessionId: string, state: SessionActivityState): void {
-    if (!state.running) {
+  private archiveSession(sessionId: string, state: SessionActivityState): void {
+    state.archived = true;
+    state.activity = undefined;
+    state.activityRevision = ++this.stateRevision;
+    state.interactionRevision = ++this.stateRevision;
+    state.awaitingReconnectSummary = false;
+    state.cycleActive = false;
+    state.running = false;
+    state.turnId = '';
+    state.detachedTasks.clear();
+    state.snapshotRequested = false;
+    this.clearSessionInteractions(sessionId);
+  }
+
+  private hasPending(sessionId: string): boolean {
+    for (const event of this.pending.values()) {
+      if (event.route.sessionId === sessionId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private settleActivity(sessionId: string, state: SessionActivityState): void {
+    if (!state.cycleActive || state.activity !== 'idle' || state.awaitingReconnectSummary ||
+      !state.idlePendingConfirmed || state.lastTurnEndAt > state.lastSummaryAt ||
+      state.detachedTasks.size > 0 || this.hasPending(sessionId)) {
       return;
     }
     state.running = false;
+    const outcome: TurnOutcome | undefined = state.turnEnded ? state.outcome :
+      (state.turnId.length === 0 && state.allowSummaryOutcome ? state.summaryOutcome : undefined);
+    if (!state.turnEnded && outcome === undefined && state.allowSummaryOutcome) {
+      return;
+    }
+    state.cycleActive = false;
+    state.hasSettledActivity = true;
     if (state.turnId.length > 0) {
       rememberEvent(this.endedTurns, this.eventKey(sessionId, state.turnId));
     }
     state.turnId = '';
-    if (this.prefs.notifyTaskComplete && this.shouldNotify(sessionId, state.hostId)) {
-      const title: string = state.outcome === 'interrupted' ? '任务已中断' :
-        (state.outcome === 'failed' ? '任务执行失败' : '任务已完成');
-      void this.publishCompletion(this.route(sessionId, state.hostId), title, state.title || '远程会话');
+    if (outcome !== undefined && this.prefs.notifyTaskComplete && this.shouldNotify(sessionId, state.hostId)) {
+      void this.publishCompletion(this.route(sessionId, state.hostId), outcome, state.title || '远程会话');
     }
   }
 
   private canReadPending(sessionId: string, state: SessionActivityState): boolean {
-    return this.started && this.sessions.get(sessionId) === state &&
-      (this.prefs.notifyInteraction || this.prefs.liveViewEnabled);
+    return this.started && this.sessions.get(sessionId) === state && !state.archived &&
+      (this.prefs.notifyInteraction || this.prefs.liveViewEnabled || state.cycleActive || this.hasPending(sessionId));
   }
 
   private async fetchPendingInteractions(sessionId: string, state: SessionActivityState): Promise<void> {
@@ -787,19 +1009,30 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     const generation: number = this.targetGeneration;
     const connection: number = this.connectionRevision;
     const revision: number = state.interactionRevision;
+    const activityRevision: number = state.activityRevision;
     const hostId: string = state.hostId;
     try {
       const interactions: InteractionState[] = await this.ds.listPendingInteractions(sessionId, hostId);
+      if (interactions.length === 0 && this.isCurrentTarget(generation) && this.connectionRevision === connection &&
+        this.sessions.get(sessionId) === state && state.hostId === hostId) {
+        this.clearSessionInteractions(sessionId);
+        if (state.activity === 'idle') {
+          state.idlePendingConfirmed = true;
+          this.settleActivity(sessionId, state);
+        }
+        this.refreshPresentations();
+      }
       if (!this.isCurrentTarget(generation) || this.connectionRevision !== connection ||
         this.sessions.get(sessionId) !== state || state.hostId !== hostId || state.interactionRevision !== revision) {
         return;
       }
       const pendingIds: Set<string> = new Set();
       for (const interaction of interactions) {
-        if (interaction.status === 'pending') {
+        if (interaction.status === 'pending' && ((interaction.sessionId ?? '').length === 0 ||
+          interaction.sessionId === sessionId)) {
           pendingIds.add(interaction.interactionId);
         }
-        this.handleInteraction(sessionId, state, interaction, interaction.createdAt);
+        this.handleInteraction(sessionId, state, interaction);
       }
       for (const event of this.pending.values()) {
         if (event.route.sessionId === sessionId && event.route.hostId === hostId &&
@@ -807,14 +1040,18 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
           this.resolveInteraction(this.eventKey(sessionId, event.route.interactionId));
         }
       }
+      if (state.activity === 'idle' && pendingIds.size === 0) {
+        state.idlePendingConfirmed = true;
+        this.settleActivity(sessionId, state);
+      }
       this.refreshPresentations();
     } catch (_error) {
     }
   }
 
-  private handleInteraction(sessionId: string, state: SessionActivityState, interaction: InteractionState,
-    timestamp: string): void {
-    if (interaction.interactionId.length === 0) {
+  private handleInteraction(sessionId: string, state: SessionActivityState, interaction: InteractionState): void {
+    if (interaction.interactionId.length === 0 || ((interaction.sessionId ?? '').length > 0 &&
+      interaction.sessionId !== sessionId)) {
       return;
     }
     const key: string = this.eventKey(sessionId, interaction.interactionId);
@@ -822,9 +1059,7 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       this.resolveInteraction(key);
       return;
     }
-    const interactionAt: number = Date.parse(interaction.createdAt) || Date.parse(timestamp) || 0;
-    if (this.pending.has(key) || this.resolvedInteractions.has(key) ||
-      (interactionAt > 0 && interactionAt < state.lastInteractionClearAt)) {
+    if (this.pending.has(key) || this.resolvedInteractions.has(key)) {
       return;
     }
     const event: PendingNotification = new PendingNotification(this.route(sessionId, state.hostId,
@@ -841,10 +1076,9 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     this.pending.set(key, event);
   }
 
-  private clearSessionInteractions(sessionId: string, timestamp?: string): void {
-    const clearAt: number = timestamp === undefined ? Infinity : (Date.parse(timestamp) || Date.now());
+  private clearSessionInteractions(sessionId: string): void {
     for (const event of this.pending.values()) {
-      if (event.route.sessionId === sessionId && (Date.parse(event.interaction.createdAt) || 0) <= clearAt) {
+      if (event.route.sessionId === sessionId) {
         this.resolveInteraction(this.eventKey(sessionId, event.route.interactionId));
       }
     }
@@ -903,7 +1137,8 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       const event: PendingNotification = entry[1];
       const enabled: boolean = this.canUseInteractionNotification(event);
       if (enabled && this.shouldNotify(event.route.sessionId, event.route.hostId) &&
-        !event.publishing && !event.published && (!this.subscribing || event.interaction.kind === 'question')) {
+        !event.publishing && (!event.published || event.needsRepublish) &&
+        (!this.subscribing || event.interaction.kind === 'question')) {
         void this.publishInteraction(key, event);
       } else if (!enabled && event.published) {
         event.published = false;
@@ -947,10 +1182,11 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
   private approvalPresentation(event: PendingNotification): LiveViewPresentation {
     const title: string = this.sessions.get(event.route.sessionId)?.title || '远程会话';
     const presentation: LiveViewPresentation = {
-      key: `approval:${event.nonce}:${title}`,
+      key: `approval:${event.nonce}:${title}:${event.decisionFailed ? 'retry' : 'pending'}`,
       title: title.slice(0, 120),
       status: event.risk === 'plan_review' ? '等待审阅计划' : '等待审批',
-      detail: event.allowsDirectDecision() ? event.detail : event.confirmationText(),
+      detail: event.decisionFailed ? '审批未确认，请重试' :
+        (event.allowsDirectDecision() ? event.detail : event.confirmationText()),
       open: () => makeOpenSessionAgent(this.bundleName, event.route, event.id * 3)
     };
     if (this.subscriber !== undefined && event.allowsDirectDecision()) {
@@ -1038,7 +1274,8 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       }
       const approval: boolean = event.interaction.kind === 'approval';
       const title: string = this.sessions.get(event.route.sessionId)?.title || '远程会话';
-      const detail: string = approval && buttons.length === 0 ? event.confirmationText() : event.detail;
+      const detail: string = event.decisionFailed ? `审批未确认，请重试 · ${event.detail}` :
+        (approval && buttons.length === 0 ? event.confirmationText() : event.detail);
       const request: notificationManager.NotificationRequest = {
         id: event.id,
         notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
@@ -1060,6 +1297,7 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       if (current) {
         if (canPublish()) {
           event.published = true;
+          event.needsRepublish = false;
         } else {
           await this.cancelNotification(event.id);
         }
@@ -1069,28 +1307,80 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     }
   }
 
-  private async publishCompletion(route: NotificationSessionRoute, title: string, sessionTitle: string): Promise<void> {
+  private trackCompletion(sessionId: string): RecentCompletion {
+    const now: number = Date.now();
+    let summaryId: number | undefined;
+    for (const entry of this.recentCompletions) {
+      const completion: RecentCompletion = entry[1];
+      if (now - completion.completedAt >= COMPLETION_WINDOW_MS) {
+        this.recentCompletions.delete(entry[0]);
+      } else if (completion.aggregated) {
+        summaryId = completion.id;
+      }
+    }
+    let completion: RecentCompletion | undefined = this.recentCompletions.get(sessionId);
+    if (completion === undefined) {
+      const aggregated: boolean = this.recentCompletions.size >= MAX_INDIVIDUAL_COMPLETIONS;
+      const id: number = aggregated && summaryId !== undefined ? summaryId : nextNotificationId();
+      completion = new RecentCompletion(id, aggregated, now);
+      this.recentCompletions.set(sessionId, completion);
+    } else {
+      completion.completedAt = now;
+    }
+    return completion;
+  }
+
+  private async publishCompletion(route: NotificationSessionRoute, outcome: TurnOutcome, sessionTitle: string): Promise<void> {
     const generation: number = this.targetGeneration;
     const canPublish = (): boolean => this.isCurrentTarget(generation) && this.prefs.notifyTaskComplete &&
       this.shouldNotify(route.sessionId, route.hostId);
-    if (await this.readNotificationPermission() !== true || !canPublish()) {
+    if (!canPublish()) {
       return;
     }
-    const id: number = nextNotificationId();
-    const open: WantAgent | undefined = await this.buildOpenAgent(route, id);
-    if (open === undefined || !canPublish()) {
-      return;
+    const completion: RecentCompletion | undefined = outcome === 'completed' && !this.focus.appInForeground ?
+      this.trackCompletion(route.sessionId) : undefined;
+    const id: number = completion?.id ?? nextNotificationId();
+    let title: string = outcome === 'interrupted' ? '任务已中断' :
+      (outcome === 'failed' ? '任务执行失败' : '任务已完成');
+    if (completion?.aggregated) {
+      let count: number = 0;
+      for (const recent of this.recentCompletions.values()) {
+        if (recent.id === id) {
+          count += 1;
+        }
+      }
+      title = `另有 ${count} 个会话已完成`;
     }
-    await this.publishForTarget(id, generation, {
-      id: id,
-      notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
-      tapDismissed: true,
-      content: {
-        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-        normal: { title: title, text: sessionTitle.slice(0, 128) }
-      },
-      wantAgent: open
+    const previous: Promise<void> = this.completionPublications.get(id) ?? Promise.resolve();
+    const publication: Promise<void> = previous.then(async (): Promise<void> => {
+      if (!canPublish() || await this.readNotificationPermission() !== true || !canPublish()) {
+        return;
+      }
+      // The stable notification ID replaces the card. A fresh WantAgent request code updates the summary's route.
+      const open: WantAgent | undefined = await this.buildOpenAgent(route, completion?.aggregated ? nextNotificationId() : id);
+      if (open === undefined || !canPublish()) {
+        return;
+      }
+      await this.publishForTarget(id, generation, {
+        id: id,
+        notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+        isAlertOnce: completion !== undefined,
+        tapDismissed: true,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+          normal: { title: title, text: sessionTitle.slice(0, 128) }
+        },
+        wantAgent: open
+      });
     });
+    this.completionPublications.set(id, publication);
+    try {
+      await publication;
+    } finally {
+      if (this.completionPublications.get(id) === publication) {
+        this.completionPublications.delete(id);
+      }
+    }
   }
 
   private async publishForTarget(id: number, generation: number,
@@ -1190,10 +1480,19 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
         this.refreshPresentations();
         return;
       }
-      if (interaction.kind !== 'approval' || interaction.approvalRequest === undefined ||
-        (interaction.approvalRequest.toolName.trim().length === 0 &&
-          interaction.approvalRequest.action.trim().length === 0) ||
-        resolveApprovalRisk(interaction) !== 'normal') {
+      const fresh = interaction.approvalRequest;
+      const original = event.interaction.approvalRequest;
+      const expiresAt: number = Date.parse(fresh?.expiresAt ?? '');
+      if (interaction.kind !== 'approval' || fresh === undefined || original === undefined ||
+        fresh.toolName !== original.toolName || fresh.action !== original.action ||
+        fresh.toolInputDisplayRawJson !== original.toolInputDisplayRawJson ||
+        ((interaction.sessionId ?? '').length > 0 && interaction.sessionId !== sessionId) ||
+        interaction.agentId !== event.interaction.agentId || resolveApprovalRisk(interaction) !== 'normal' ||
+        (Number.isFinite(expiresAt) && expiresAt <= Date.now())) {
+        event.decisionFailed = false;
+        event.decisionBlocked = true;
+        event.needsRepublish = true;
+        this.refreshPresentations();
         return;
       }
       await snapshot.source.respondApproval(sessionId, interactionId, {
@@ -1205,6 +1504,11 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
       }
     } catch (error) {
       this.logFailure('respond approval', error as BusinessError);
+      if (current()) {
+        event.decisionFailed = true;
+        event.needsRepublish = true;
+        this.refreshPresentations();
+      }
     } finally {
       event.responding = false;
     }

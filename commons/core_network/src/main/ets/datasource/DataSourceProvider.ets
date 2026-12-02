@@ -40,6 +40,8 @@ import {
   SessionEnvironmentInfo,
   SessionListQuery,
   SessionListResponse,
+  RatingAppearance,
+  RatingEvent,
   SessionSummary,
   SessionWarning,
   SshHostItem,
@@ -467,6 +469,22 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
 
   reloadSession(sessionId: string, hostId?: string): Promise<SessionSummary> {
     return this.delegate.reloadSession(sessionId, hostId);
+  }
+
+  supportsContinueSession(hostId?: string): Promise<boolean> {
+    return this.delegate.supportsContinueSession(hostId);
+  }
+
+  continueSession(sessionId: string, hostId?: string): Promise<boolean> {
+    return this.delegate.continueSession(sessionId, hostId);
+  }
+
+  evaluateRating(sessionId: string, turnId: string, hostId?: string): Promise<RatingAppearance | undefined> {
+    return this.delegate.evaluateRating(sessionId, turnId, hostId);
+  }
+
+  reportRating(sessionId: string, id: string, event: RatingEvent, hostId?: string): Promise<void> {
+    return this.delegate.reportRating(sessionId, id, event, hostId);
   }
 
   takeoverSession(sessionId: string, hostId?: string): Promise<boolean> {
@@ -943,13 +961,11 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
 }
 
 class RetainedRemoteSessionSubscription implements RemoteSessionSubscription {
-  private readonly snapshot: RemoteSourceSnapshot;
-  private readonly agents?: string[];
+  private readonly releaseSubscription: () => Promise<void>;
   private released: boolean = false;
 
-  constructor(snapshot: RemoteSourceSnapshot, agents?: string[]) {
-    this.snapshot = snapshot;
-    this.agents = agents;
+  constructor(releaseSubscription: () => Promise<void>) {
+    this.releaseSubscription = releaseSubscription;
   }
 
   async release(): Promise<void> {
@@ -957,9 +973,7 @@ class RetainedRemoteSessionSubscription implements RemoteSessionSubscription {
       return;
     }
     this.released = true;
-    if (DataSourceProvider.isRemoteSourceCurrent(this.snapshot, false)) {
-      await this.snapshot.source.unsubscribeSession(this.snapshot.sessionId, this.agents, this.snapshot.hostId);
-    }
+    await this.releaseSubscription();
   }
 }
 
@@ -1049,8 +1063,18 @@ export class DataSourceProvider {
       throw new RemoteApiError({ message: '远程账号或会话已切换。', recoverable: false });
     }
     const agents: string[] = agentIds !== undefined && agentIds.length > 0 ? agentIds.slice() : ['main'];
+    if (snapshot.source instanceof LiveRemoteDataSource) {
+      const release: () => Promise<void> = await snapshot.source.retainSessionSubscription(
+        snapshot.sessionId, agents, snapshot.hostId
+      );
+      return new RetainedRemoteSessionSubscription(release);
+    }
     await snapshot.source.subscribeSession(snapshot.sessionId, agents, snapshot.hostId);
-    return new RetainedRemoteSessionSubscription(snapshot, agents);
+    return new RetainedRemoteSessionSubscription(async (): Promise<void> => {
+      if (DataSourceProvider.isRemoteSourceCurrent(snapshot, false)) {
+        await snapshot.source.unsubscribeSession(snapshot.sessionId, agents, snapshot.hostId);
+      }
+    });
   }
 
   static async disconnectLocalDirect(): Promise<void> {

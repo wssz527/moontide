@@ -237,10 +237,13 @@ export struct AssistantMessageCard {
       })
 
       Button({ type: ButtonType.Circle }) {
-        Text('···')
-          .fontSize(scaleChromeFontSize(16, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette().textTertiary)
+        Row({ space: 3 }) {
+          Row().width(3).height(3).borderRadius(1.5).backgroundColor(this.palette().textTertiary)
+          Row().width(3).height(3).borderRadius(1.5).backgroundColor(this.palette().textTertiary)
+          Row().width(3).height(3).borderRadius(1.5).backgroundColor(this.palette().textTertiary)
+        }
+        .alignItems(VerticalAlign.Center)
+        .justifyContent(FlexAlign.Center)
       }
       .width(36)
       .height(36)

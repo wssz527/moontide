@@ -1,5 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
+import { util } from '@kit.ArkTS';
 import {
   BreakpointState,
   FloatingSurfaceModifier,
@@ -13,6 +14,7 @@ import {
   KimiTypography,
   MaterialGate,
   MaterialTier,
+  scaleChromeFontSize,
   scaleFontSize,
   scaleLineHeight
 } from '@kimi/core_design';
@@ -113,7 +115,7 @@ function buildOfflineMermaidScript(): string {
   }
 
   function renderFlowchart(lines, dir) {
-    var nodes = {};
+    var nodes = Object.create(null);
     var order = [];
     var edges = [];
     function ensureNode(tok) {
@@ -128,51 +130,64 @@ function buildOfflineMermaidScript(): string {
       }
       return parsed.id;
     }
-    var edgeRe = /^(.+?)\\s*(-->|-\\.->|==>|---)\\s*(?:\\|([^|]+)\\|\\s*)?(.+)$/;
+    var edgeRe = /^(-->|-\\.->|==>|---)\\s*(?:\\|([^|]+)\\|\\s*)?/;
     for (var i = 1; i < lines.length; i++) {
-      var line = lines[i].trim();
-      if (!line || line.startsWith('%%') || line.startsWith('classDef') || line.startsWith('style ') || line === 'end' || line.startsWith('subgraph')) continue;
-      var em = edgeRe.exec(line);
-      if (em) {
-        var fromId = ensureNode(em[1]);
-        var toId = ensureNode(em[4]);
-        if (fromId && toId) {
-          edges.push({ from: fromId, to: toId, label: (em[3] || '').trim(), dashed: em[2] === '-.->' });
+      var line = lines[i].trim().replace(/;$/, '');
+      if (!line || /^%%(?!\\{)/.test(line)) continue;
+      var start = 0, depth = 0, quote = '', fromId = null, edge = null;
+      for (var j = 0; j < line.length; j++) {
+        var c = line[j];
+        if (quote) {
+          if (c === quote) quote = '';
+          continue;
         }
-      } else {
-        ensureNode(line);
+        if (depth > 0 && (c === '"' || c === "'") && /[([{]/.test(line[j - 1])) {
+          quote = c;
+          continue;
+        }
+        if ('([{'.includes(c)) depth++;
+        if (')]}'.includes(c)) depth--;
+        if (depth < 0) return false;
+        if (depth !== 0 || (c !== '-' && c !== '=')) continue;
+        var match = edgeRe.exec(line.slice(j));
+        if (!match) continue;
+        var nodeId = ensureNode(line.slice(start, j));
+        if (!nodeId) return false;
+        if (edge) edges.push({ from: fromId, to: nodeId, op: edge[1], label: (edge[2] || '').trim() });
+        fromId = nodeId;
+        edge = match;
+        start = j + match[0].length;
+        j = start - 1;
       }
+      if (depth !== 0 || quote) return false;
+      var lastId = ensureNode(line.slice(start));
+      if (!lastId) return false;
+      if (edge) edges.push({ from: fromId, to: lastId, op: edge[1], label: (edge[2] || '').trim() });
     }
     if (order.length === 0) return false;
-    var indeg = {};
-    var adj = {};
+    var indeg = Object.create(null);
+    var adj = Object.create(null);
     for (var k = 0; k < order.length; k++) { indeg[order[k]] = 0; adj[order[k]] = []; }
     for (var e = 0; e < edges.length; e++) {
       adj[edges[e].from].push(edges[e].to);
-      indeg[edges[e].to] = (indeg[edges[e].to] || 0) + 1;
+      indeg[edges[e].to]++;
     }
-    var layer = {};
+    var layer = Object.create(null);
     var queue = [];
     for (var q = 0; q < order.length; q++) {
       if (indeg[order[q]] === 0) { queue.push(order[q]); layer[order[q]] = 0; }
     }
-    if (queue.length === 0) { queue.push(order[0]); layer[order[0]] = 0; }
     var head = 0;
     while (head < queue.length) {
       var u = queue[head++];
-      var nexts = adj[u] || [];
+      var nexts = adj[u];
       for (var n = 0; n < nexts.length; n++) {
         var v = nexts[n];
-        var cand = (layer[u] || 0) + 1;
-        if (layer[v] === undefined || (cand > layer[v] && cand <= order.length)) {
-          layer[v] = cand;
-          queue.push(v);
-        }
+        layer[v] = Math.max(layer[v] || 0, layer[u] + 1);
+        if (--indeg[v] === 0) queue.push(v);
       }
     }
-    for (var r = 0; r < order.length; r++) {
-      if (layer[order[r]] === undefined) layer[order[r]] = 0;
-    }
+    if (head !== order.length) return false;
     var groups = {};
     var maxL = 0;
     for (var g = 0; g < order.length; g++) {
@@ -182,15 +197,17 @@ function buildOfflineMermaidScript(): string {
       groups[l].push(order[g]);
     }
     var horiz = dir === 'LR' || dir === 'RL';
+    var reverse = dir === 'BT' || dir === 'RL';
     var boxW = 148, boxH = 44, gapX = 56, gapY = 48, pad = 28;
-    var pos = {};
+    var pos = Object.create(null);
     var maxW = 0, maxH = 0;
     for (var lv = 0; lv <= maxL; lv++) {
       var arr = groups[lv] || [];
       for (var idx = 0; idx < arr.length; idx++) {
         var id = arr[idx];
-        var x = horiz ? pad + lv * (boxW + gapX) : pad + idx * (boxW + gapX);
-        var y = horiz ? pad + idx * (boxH + gapY) : pad + lv * (boxH + gapY);
+        var level = reverse ? maxL - lv : lv;
+        var x = horiz ? pad + level * (boxW + gapX) : pad + idx * (boxW + gapX);
+        var y = horiz ? pad + idx * (boxH + gapY) : pad + level * (boxH + gapY);
         pos[id] = { x: x, y: y, cx: x + boxW / 2, cy: y + boxH / 2 };
         if (x + boxW + pad > maxW) maxW = x + boxW + pad;
         if (y + boxH + pad > maxH) maxH = y + boxH + pad;
@@ -203,13 +220,15 @@ function buildOfflineMermaidScript(): string {
       var ed = edges[ei];
       var p1 = pos[ed.from], p2 = pos[ed.to];
       if (!p1 || !p2) continue;
-      var x1 = horiz ? p1.x + boxW : p1.cx;
-      var y1 = horiz ? p1.cy : p1.y + boxH;
-      var x2 = horiz ? p2.x : p2.cx;
-      var y2 = horiz ? p2.cy : p2.y;
+      var x1 = horiz ? p1.x + (reverse ? 0 : boxW) : p1.cx;
+      var y1 = horiz ? p1.cy : p1.y + (reverse ? 0 : boxH);
+      var x2 = horiz ? p2.x + (reverse ? boxW : 0) : p2.cx;
+      var y2 = horiz ? p2.cy : p2.y + (reverse ? boxH : 0);
       var mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-      var dash = ed.dashed ? ' stroke-dasharray="5,4"' : '';
-      svg.push('<path d="M ' + x1 + ' ' + y1 + ' Q ' + mx + ' ' + (horiz ? y1 : my) + ' ' + x2 + ' ' + y2 + '" fill="none" stroke="' + accent + '" stroke-width="1.6"' + dash + ' marker-end="url(#arr)"/>');
+      var dash = ed.op === '-.->' ? ' stroke-dasharray="5,4"' : '';
+      var arrow = ed.op === '---' ? '' : ' marker-end="url(#arr)"';
+      var width = ed.op === '==>' ? 3 : 1.6;
+      svg.push('<path d="M ' + x1 + ' ' + y1 + ' Q ' + mx + ' ' + (horiz ? y1 : my) + ' ' + x2 + ' ' + y2 + '" fill="none" stroke="' + accent + '" stroke-width="' + width + '"' + dash + arrow + '/>');
       if (ed.label) {
         svg.push('<rect x="' + (mx - 36) + '" y="' + (my - 10) + '" width="72" height="18" rx="9" fill="' + accentSoft + '"/>');
         svg.push('<text x="' + mx + '" y="' + (my + 3) + '" text-anchor="middle" font-size="11" fill="' + accent + '">' + esc(ed.label.slice(0, 14)) + '</text>');
@@ -299,16 +318,16 @@ function buildOfflineMermaidScript(): string {
       var t = lines[i].trim();
       if (t) rows.push('<div class="m-row">' + esc(t) + '</div>');
     }
-    root.innerHTML = '<div class="m-fallback"><div class="m-badge">Mermaid · ' + esc(header) + '</div><div class="m-note">离线沙箱已展示结构视图，可切换「源码」查看完整定义。</div>' + rows.join('') + '</div>';
+    root.innerHTML = '<div class="m-fallback"><div class="m-badge">Mermaid · ' + esc(header) + '</div><div class="m-note">此图使用了离线预览暂不支持的 Mermaid 语法。可切换「源码」查看完整定义。</div>' + rows.join('') + '</div>';
   }
 
   var rawLines = src.split(/\\r?\\n/).filter(function(l){ return l.trim().length > 0; });
   var first = rawLines.length > 0 ? rawLines[0].trim() : 'diagram';
   var rendered = false;
   try {
-    if (/^(?:flowchart|graph)\\s+([A-Z]{2})/i.test(first)) {
-      var dm = /^(?:flowchart|graph)\\s+([A-Z]{2})/i.exec(first);
-      rendered = renderFlowchart(rawLines, dm ? dm[1].toUpperCase() : 'TD');
+    var dm = /^(?:flowchart|graph)\\s+(TB|TD|BT|LR|RL)\\s*;?$/i.exec(first);
+    if (dm) {
+      rendered = renderFlowchart(rawLines, dm[1].toUpperCase());
     } else if (/^sequenceDiagram\\b/i.test(first)) {
       rendered = renderSequence(rawLines);
     } else if (/^stateDiagram/i.test(first)) {
@@ -410,8 +429,8 @@ function buildSandboxDocument(kind: string, source: string, isDark: boolean, zoo
 
   if (kind === 'mermaid') {
     const scriptBody: string = buildOfflineMermaidScript()
-      .replace('__MERMAID_SOURCE__', (): string => safeJsonForInlineScript(source))
-      .replace('__IS_DARK__', isDark ? 'true' : 'false');
+      .replace('__IS_DARK__', isDark ? 'true' : 'false')
+      .replace('__MERMAID_SOURCE__', (): string => safeJsonForInlineScript(source));
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_MERMAID_CSP}"><style>${baseCss}</style></head><body><div id="viewport"><div id="stage"></div></div><script>${scriptBody}</script></body></html>`;
   }
 
@@ -433,8 +452,8 @@ export struct SmartUiSandboxSheet {
   @Local private copied: boolean = false;
   @Local private blockedNavNotice: string = '';
 
-  private readonly webController: webview.WebviewController = new webview.WebviewController();
-  private controllerAttached: boolean = false;
+  private webController: webview.WebviewController = new webview.WebviewController();
+  private initialPageReady: boolean = false;
   private allowNextDataLoad: boolean = false;
   private copiedTimer: number = -1;
   private disposed: boolean = false;
@@ -448,7 +467,8 @@ export struct SmartUiSandboxSheet {
 
   aboutToDisappear(): void {
     this.disposed = true;
-    this.controllerAttached = false;
+    this.initialPageReady = false;
+    this.allowNextDataLoad = false;
     if (this.copiedTimer >= 0) {
       clearTimeout(this.copiedTimer);
       this.copiedTimer = -1;
@@ -496,7 +516,7 @@ export struct SmartUiSandboxSheet {
   }
 
   private loadSandboxContent(): void {
-    if (!this.controllerAttached || this.disposed) {
+    if (!this.initialPageReady || this.disposed || this.viewMode !== 'preview') {
       return;
     }
     const html: string = buildSandboxDocument(
@@ -506,8 +526,10 @@ export struct SmartUiSandboxSheet {
       this.zoomPercent
     );
     try {
+      const bytes: Uint8Array = new util.TextEncoder().encodeInto(html);
+      const encoded: string = new util.Base64Helper().encodeToStringSync(bytes);
       this.allowNextDataLoad = true;
-      this.webController.loadData(html, 'text/html', 'UTF-8');
+      this.webController.loadData(encoded, 'text/html', 'base64');
     } catch (_err) {
       this.allowNextDataLoad = false;
     }
@@ -536,11 +558,13 @@ export struct SmartUiSandboxSheet {
     if (this.viewMode === next) {
       return;
     }
+    this.initialPageReady = false;
+    this.allowNextDataLoad = false;
+    if (next === 'preview') {
+      this.webController = new webview.WebviewController();
+    }
     this.viewMode = next;
     HapticFeedback.trigger('selection', this.prefs.hapticFeedbackEnabled);
-    if (next === 'preview') {
-      this.controllerAttached = false;
-    }
   }
 
   private async copySource(): Promise<void> {
@@ -576,7 +600,7 @@ export struct SmartUiSandboxSheet {
   private renderHeader(): void {
     Row({ space: KimiSpacing.XS }) {
       Text(this.kindLabel())
-        .fontSize(KimiTypography.MICRO)
+        .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette().accentBlue)
         .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -585,25 +609,25 @@ export struct SmartUiSandboxSheet {
         .flexShrink(0)
 
       Text(this.focus.smartUiPreviewTitle.length > 0 ? this.focus.smartUiPreviewTitle : '交互预览')
-        .fontSize(KimiTypography.TITLE_SM)
+        .fontSize(scaleChromeFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
         .fontWeight(600)
         .fontColor(this.palette().textPrimary)
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-      Text('×')
-        .fontSize(16)
-        .fontColor(this.palette().textSecondary)
-        .textAlign(TextAlign.Center)
-        .width(28)
-        .height(28)
-        .borderRadius(KimiRadiusScale.PILL)
-        .backgroundColor(this.palette().surfaceSubtle)
-        .accessibilityText('关闭交互预览')
-        .onClick(() => {
-          this.closePreview();
-        })
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(14)
+          .fontColor([this.palette().textSecondary])
+      }
+      .width(36)
+      .height(36)
+      .backgroundColor(this.palette().surfaceSubtle)
+      .accessibilityText('关闭交互预览')
+      .onClick(() => {
+        this.closePreview();
+      })
     }
     .width('100%')
     .padding({ left: KimiSpacing.MD, right: KimiSpacing.MD, top: KimiSpacing.MD, bottom: KimiSpacing.XS })
@@ -615,10 +639,11 @@ export struct SmartUiSandboxSheet {
     Row({ space: KimiSpacing.XS }) {
       Row({ space: 2 }) {
         Text('预览')
-          .fontSize(KimiTypography.MICRO)
+          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontWeight(this.viewMode === 'preview' ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.viewMode === 'preview' ? this.palette().textStrong : this.palette().textSecondary)
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .constraintSize({ minHeight: 36 })
           .borderRadius(KimiRadiusScale.PILL)
           .backgroundColor(this.viewMode === 'preview' ? this.palette().surfaceCard : Color.Transparent)
           .onClick(() => {
@@ -626,10 +651,11 @@ export struct SmartUiSandboxSheet {
           })
 
         Text('源码')
-          .fontSize(KimiTypography.MICRO)
+          .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontWeight(this.viewMode === 'source' ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.viewMode === 'source' ? this.palette().textStrong : this.palette().textSecondary)
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .constraintSize({ minHeight: 36 })
           .borderRadius(KimiRadiusScale.PILL)
           .backgroundColor(this.viewMode === 'source' ? this.palette().surfaceCard : Color.Transparent)
           .onClick(() => {
@@ -642,37 +668,48 @@ export struct SmartUiSandboxSheet {
 
       if (this.viewMode === 'preview') {
         Row({ space: 4 }) {
-          Text('−')
-            .fontSize(13)
-            .fontColor(this.zoomPercent > MIN_ZOOM_PERCENT ? this.palette().textPrimary : this.palette().textTertiary)
-            .textAlign(TextAlign.Center)
-            .width(24)
-            .height(24)
-            .borderRadius(KimiRadiusScale.PILL)
-            .backgroundColor(this.palette().surfaceSubtle)
-            .onClick(() => {
-              this.adjustZoom(-ZOOM_STEP_PERCENT);
-            })
+          Button({ type: ButtonType.Circle }) {
+            Row()
+              .width(10)
+              .height(1.5)
+              .borderRadius(1)
+              .backgroundColor(this.zoomPercent > MIN_ZOOM_PERCENT
+                ? this.palette().textPrimary
+                : this.palette().textTertiary)
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(this.palette().surfaceSubtle)
+          .accessibilityText('缩小预览')
+          .onClick(() => {
+            this.adjustZoom(-ZOOM_STEP_PERCENT);
+          })
 
           Text(`${this.zoomPercent}%`)
-            .fontSize(KimiTypography.MICRO)
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontFamily('HarmonyOS Sans Mono')
             .fontColor(this.palette().textSecondary)
+            .padding({ left: 4, right: 4, top: 8, bottom: 8 })
+            .constraintSize({ minHeight: 36 })
+            .accessibilityText('重置缩放为 100%')
             .onClick(() => {
               this.resetZoom();
             })
 
-          Text('+')
-            .fontSize(13)
-            .fontColor(this.zoomPercent < MAX_ZOOM_PERCENT ? this.palette().textPrimary : this.palette().textTertiary)
-            .textAlign(TextAlign.Center)
-            .width(24)
-            .height(24)
-            .borderRadius(KimiRadiusScale.PILL)
-            .backgroundColor(this.palette().surfaceSubtle)
-            .onClick(() => {
-              this.adjustZoom(ZOOM_STEP_PERCENT);
-            })
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(13)
+              .fontColor([this.zoomPercent < MAX_ZOOM_PERCENT
+                ? this.palette().textPrimary
+                : this.palette().textTertiary])
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(this.palette().surfaceSubtle)
+          .accessibilityText('放大预览')
+          .onClick(() => {
+            this.adjustZoom(ZOOM_STEP_PERCENT);
+          })
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -680,10 +717,11 @@ export struct SmartUiSandboxSheet {
       Blank()
 
       Text(this.copied ? '已复制' : '复制源码')
-        .fontSize(KimiTypography.MICRO)
+        .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.copied ? this.palette().successGreen : this.palette().textSecondary)
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: 36 })
         .borderRadius(KimiRadiusScale.PILL)
         .backgroundColor(this.palette().surfaceSubtle)
         .onClick(() => {
@@ -701,7 +739,7 @@ export struct SmartUiSandboxSheet {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor(this.palette().scrimOverlay)
+        .backgroundColor(this.focus.isDarkTheme() ? '#B8000000' : this.palette().scrimOverlay)
         .onClick(() => {
           this.closePreview();
         })
@@ -712,7 +750,7 @@ export struct SmartUiSandboxSheet {
 
         if (this.blockedNavNotice.length > 0) {
           Text(this.blockedNavNotice)
-            .fontSize(KimiTypography.MICRO)
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().warningAmber)
             .padding({ left: KimiSpacing.MD, right: KimiSpacing.MD, top: 5, bottom: 5 })
             .backgroundColor(this.palette().warningAmberSoft)
@@ -749,11 +787,17 @@ export struct SmartUiSandboxSheet {
             .mixedMode(MixedMode.None)
             .darkMode(this.focus.isDarkTheme() ? WebDarkMode.On : WebDarkMode.Off)
             .backgroundColor(this.palette().surfaceCard)
-            .onControllerAttached(() => {
-              this.controllerAttached = true;
-              this.loadSandboxContent();
-            })
-            .onPageEnd(() => {
+            .onPageEnd((event?: OnPageEndEvent) => {
+              if (this.disposed || this.viewMode !== 'preview') {
+                return;
+              }
+              if (isBlankSandboxUrl(event?.url ?? '')) {
+                if (!this.initialPageReady) {
+                  this.initialPageReady = true;
+                  this.loadSandboxContent();
+                }
+                return;
+              }
               this.allowNextDataLoad = false;
             })
             .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
@@ -778,6 +822,9 @@ export struct SmartUiSandboxSheet {
         KimiRadius.MODAL,
         true
       ))
+      .border(this.focus.isDarkTheme()
+        ? { width: 1, color: '#24FFFFFF' }
+        : { width: 0, color: Color.Transparent })
       .clip(true)
       .onClick(() => {
       })

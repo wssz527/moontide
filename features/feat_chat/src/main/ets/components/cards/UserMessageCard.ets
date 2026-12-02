@@ -292,9 +292,11 @@ export struct UserMessageCard {
   @Builder
   private renderChip(label: string, tone: 'file' | 'skill' | 'attachment'): void {
     Row({ space: 4 }) {
-      Text(tone === 'file' ? '◧' : (tone === 'skill' ? '◈' : '⊕'))
-        .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale, 14))
-        .fontColor(this.palette().textTertiary)
+      SymbolGlyph(tone === 'file'
+        ? $r('sys.symbol.doc_text')
+        : (tone === 'skill' ? $r('sys.symbol.wand_and_stars') : $r('sys.symbol.paperclip')))
+        .fontSize(10)
+        .fontColor([this.palette().textTertiary])
       Text(label)
         .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale, 14))
         .fontColor(this.palette().textSecondary)
@@ -445,13 +447,16 @@ export struct UserMessageCard {
         }
         if (this.hasMessageActions()) {
           Button({ type: ButtonType.Circle }) {
-            Text('···')
-              .fontSize(scaleFontSize(15, this.prefs.appFontScale, 17))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().textTertiary)
+            Row({ space: 3 }) {
+              Row().width(3).height(3).borderRadius(1.5).backgroundColor(this.palette().textTertiary)
+              Row().width(3).height(3).borderRadius(1.5).backgroundColor(this.palette().textTertiary)
+              Row().width(3).height(3).borderRadius(1.5).backgroundColor(this.palette().textTertiary)
+            }
+            .alignItems(VerticalAlign.Center)
+            .justifyContent(FlexAlign.Center)
           }
-          .width(28)
-          .height(28)
+          .width(36)
+          .height(36)
           .backgroundColor(Color.Transparent)
           .accessibilityText('更多消息操作')
           .bindMenu(this.renderMessageMenu(), { placement: Placement.BottomRight })

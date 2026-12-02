@@ -13,6 +13,7 @@ import {
   DataSourceProvider,
   getWorkspaceFocusStore,
   IRemoteDataSource,
+  LiveRemoteDataSource,
   McpServerEntry,
   RemoteSourceSnapshot,
   WorkspaceFocusStore
@@ -165,7 +166,7 @@ export struct SettingsMcpFoldCard {
     this.loadToken += 1;
     const token: number = this.loadToken;
     const source: RemoteSourceSnapshot = this.pageSource;
-    if (!this.isCurrent(source)) {
+    if (!this.isCurrent(source) || this.busyName.length > 0) {
       return;
     }
     const ds: IRemoteDataSource = source.source;
@@ -201,15 +202,15 @@ export struct SettingsMcpFoldCard {
       return;
     }
     const previous: boolean = row.enabled;
+    this.loadToken += 1;
     row.enabled = enabled;
     this.busyName = row.name;
     this.noticeText = '';
     try {
-      const servers: McpServerEntry[] = await source.source.updateMcpServer(
-        row.name,
-        cloneMcpConfigWithEnabled(row.entry.config, enabled),
-        ''
-      );
+      const ds: IRemoteDataSource = source.source;
+      const servers: McpServerEntry[] = ds instanceof LiveRemoteDataSource
+        ? await ds.setMcpServerEnabled(row.name, enabled, '')
+        : await ds.updateMcpServer(row.name, cloneMcpConfigWithEnabled(row.entry.config, enabled), '');
       if (!this.isCurrent(source)) {
         return;
       }
@@ -221,6 +222,7 @@ export struct SettingsMcpFoldCard {
       if (this.isCurrent(source)) {
         row.enabled = previous;
         this.noticeText = `${row.name} 切换失败，请重试`;
+        this.reload.schedule();
       }
     } finally {
       if (this.isCurrent(source)) {
@@ -282,7 +284,7 @@ export struct SettingsMcpFoldCard {
           .flexShrink(1)
 
         SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
+          .fontSize(16)
           .fontColor([this.palette().textTertiary])
           .rotate({ angle: this.expanded ? 180 : 0 })
           .animation({ curve: MotionCurves.springMicro() })

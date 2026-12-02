@@ -670,8 +670,8 @@ export class RcSocketEngine {
     const wasReconnect: boolean = this.hasEverOpened;
     this.hasEverOpened = true;
     this.notifyHealth(ConnectionHealthState.ONLINE, '');
-    void this.resubscribeAll(gen).then((ready: boolean): void => {
-      if (!ready || gen !== this.generation || !this.isConnected()) {
+    void this.resubscribeAll(gen).then((): void => {
+      if (gen !== this.generation || !this.isConnected()) {
         return;
       }
       if (wasReconnect) {
@@ -863,14 +863,13 @@ export class RcSocketEngine {
     }
   }
 
-  private async resubscribeAll(gen: number): Promise<boolean> {
+  private async resubscribeAll(gen: number): Promise<void> {
     const sessions: string[] = Array.from(this.subscriptions.keys());
     const watches: Array<[string, TrackedTaskWatch]> = Array.from(this.taskWatches.entries())
       .filter((entry: [string, TrackedTaskWatch]): boolean => entry[1].canReplay);
-    let ready: boolean = true;
     for (let i: number = 0; i < sessions.length; i++) {
       if (gen !== this.generation || !this.isConnected()) {
-        return false;
+        return;
       }
       const sid: string = sessions[i];
       const current: Map<string, SessionSubscription> | undefined = this.subscriptions.get(sid);
@@ -880,12 +879,12 @@ export class RcSocketEngine {
       try {
         await this.sendSubscription(sid, Array.from(current.keys()), gen);
       } catch (_err) {
-        ready = false;
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'WS session subscription replay failed');
       }
     }
     for (let i: number = 0; i < watches.length; i++) {
       if (gen !== this.generation || !this.isConnected()) {
-        return false;
+        return;
       }
       const entry: [string, TrackedTaskWatch] = watches[i];
       const key: string = entry[0];
@@ -897,7 +896,6 @@ export class RcSocketEngine {
         }
       }
     }
-    return ready;
   }
 
   private sendRawFrame(frame: WsClientFrame): void {

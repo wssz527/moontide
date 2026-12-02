@@ -64,6 +64,7 @@ export {
 export {
   clampQuotaRatio,
   formatQuotaPercent,
+  formatQuotaResetHint,
   QUOTA_DANGER_THRESHOLD,
   QUOTA_WARNING_THRESHOLD,
   QuotaBarTone,

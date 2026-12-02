@@ -23,6 +23,7 @@ export struct PromptQueueStrip {
   @Param onDispatch?: (promptId: string, origin: QueueItemOrigin) => void = undefined;
   @Param onEdit?: (promptId: string) => void = undefined;
   @Param onCancel?: (promptId: string) => void = undefined;
+  @Param onDismissNotice?: () => void = undefined;
   @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
 
   private palette(): KimiColorPalette {
@@ -36,7 +37,7 @@ export struct PromptQueueStrip {
       .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
       .fontColor(enabled ? tone : this.palette().textTertiary)
       .padding({ left: 8, right: 8 })
-      .constraintSize({ minHeight: 32 })
+      .constraintSize({ minHeight: 36 })
       .accessibilityText(accessibilityLabel)
       .borderRadius(KimiRadius.PILL)
       .backgroundColor(enabled ? this.palette().surfaceHover : Color.Transparent)
@@ -78,7 +79,16 @@ export struct PromptQueueStrip {
         this.renderAction('编辑', '编辑排队消息', this.palette().textSecondary, true, () => {
           this.onEdit?.(item.id);
         })
-        this.renderAction('×', '取消排队消息', this.palette().textSecondary, true, () => {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(12)
+            .fontColor([this.palette().textSecondary])
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(this.palette().surfaceHover)
+        .accessibilityText('取消排队消息')
+        .onClick(() => {
           this.onCancel?.(item.id);
         })
       }
@@ -92,27 +102,29 @@ export struct PromptQueueStrip {
   build() {
     if (this.items.length > 0 || this.localBusy || this.notice.length > 0) {
       Column({ space: 4 }) {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.clock'))
-            .fontSize(11)
-            .fontColor([this.palette().accentBlue])
-          Text(this.localBusy
-            ? '正在发送排队消息…'
-            : (this.streaming
-              ? `${this.items.length} 条消息排队中 · 本轮完成后自动发送`
-              : `${this.items.length} 条消息待发送 · 点击「发送」立即提交`))
-            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textSecondary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+        if (this.items.length > 0 || this.localBusy) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.clock'))
+              .fontSize(11)
+              .fontColor([this.palette().accentBlue])
+            Text(this.localBusy
+              ? '正在发送排队消息…'
+              : (this.streaming
+                ? `${this.items.length} 条消息排队中 · 本轮完成后自动发送`
+                : `${this.items.length} 条消息待发送 · 点击「发送」立即提交`))
+              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().textSecondary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
         }
-        .width('100%')
 
         if (this.items.length > 0) {
           Scroll() {
-            Column() {
+            Column({ space: 4 }) {
               ForEach(this.items, (item: QueueStripItem) => {
                 this.renderItem(item)
               }, (item: QueueStripItem) => `${item.origin}-${item.id}`)
@@ -125,10 +137,28 @@ export struct PromptQueueStrip {
         }
 
         if (this.notice.length > 0) {
-          Text(this.notice)
-            .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-            .fontColor(this.palette().dangerRed)
-            .width('100%')
+          Row({ space: 6 }) {
+            Text(this.notice)
+              .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+              .fontColor(this.palette().dangerRed)
+              .layoutWeight(1)
+            if (this.onDismissNotice !== undefined) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([this.palette().dangerRed])
+              }
+              .width(36)
+              .height(36)
+              .backgroundColor(Color.Transparent)
+              .accessibilityText('关闭错误提示')
+              .onClick(() => {
+                this.onDismissNotice?.();
+              })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
       }
       .width('100%')

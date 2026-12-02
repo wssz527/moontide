@@ -32,7 +32,16 @@ globalThis.ObservedV2 = (target) => target;
 globalThis.Trace = () => {};
 globalThis.testArkUtil = {
   TextDecoder: { create: () => ({ decodeToString: (bytes) => new TextDecoder().decode(bytes) }) },
-  Base64Helper: class { encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); } }
+  TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } },
+  Base64Helper: class {
+    encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+    decodeSync(text) {
+      const decoded = Buffer.from(text, 'base64');
+      const padded = new Uint8Array(decoded.length + 2);
+      padded.set(decoded, 1);
+      return padded.subarray(1, -1);
+    }
+  }
 };
 
 let respond;
@@ -44,6 +53,7 @@ globalThis.testRcp = {
       this.headers = headers;
       this.body = body;
       this.range = range;
+      this.timeout = config?.transfer?.timeout?.transferMs;
       this.events = config?.tracing?.httpEventsHandler;
     }
   },
@@ -130,7 +140,7 @@ const { LiveRemoteDataSource } = await import(new URL('datasource/LiveRemoteData
 const { MockRemoteDataSource } = await import(new URL('datasource/MockRemoteDataSource.ets', sourceRoot));
 const { ConnectionHealthState, RemoteApiError, RemoteErrorCode } =
   await import(new URL('models/ProtocolEnvelope.ets', sourceRoot));
-const { RcpClient } = await import(new URL('transport/RcpClient.ets', sourceRoot));
+const { RcpClient, isPreviewMediaMime } = await import(new URL('transport/RcpClient.ets', sourceRoot));
 const { RouteBuilder } = await import(new URL('transport/RouteBuilder.ets', sourceRoot));
 const { RcSocketEngine } = await import(new URL('transport/RcSocketEngine.ets', sourceRoot));
 const { getWorkspaceFocusStore } = await import(new URL('store/WorkspaceFocusStore.ets', sourceRoot));
@@ -449,6 +459,38 @@ test('each socket owns its command acknowledgements and keeps its reconnect dela
   assert.equal(primaryWire.closed, false);
 });
 
+test('a rejected subscription replay still sends the remaining subscriptions and announces reconnection', async (t) => {
+  sockets = [];
+  acknowledgeSocketCommand = () => 0;
+  const ready = [];
+  const engine = new RcSocketEngine({ getLocalBearerToken: () => '' }, {
+    onSocketHealthChanged() {},
+    onSocketReconnected: () => ready.push('observer')
+  });
+  t.after(() => engine.disconnect(true));
+  await engine.subscribeSession('first', ['main']);
+  await engine.subscribeSession('second', ['main']);
+  engine.connect({ mode: 'live_local', region, deviceId: 'device', localBaseUrl: localOrigin });
+  sockets[0].open();
+  await flushCalls();
+  for (const name of ['first-listener', 'second-listener']) {
+    engine.addListener({ onFrame() {}, onConnectionReady: (_generation, reconnected) => ready.push([name, reconnected]) });
+  }
+
+  sockets[0].drop();
+  engine.notifyAppForeground();
+  acknowledgeSocketCommand = command => {
+    if (command.type === 'subscribe' && command.session_id === 'first') throw new Error('send rejected');
+    return 0;
+  };
+  sockets[1].open();
+  await flushCalls();
+
+  assert.deepEqual(sockets[1].commands.map(command => [command.type, command.session_id]),
+    [['subscribe', 'first'], ['subscribe', 'second']]);
+  assert.deepEqual(ready, ['observer', ['first-listener', true], ['second-listener', true]]);
+});
+
 test('an SSH watch retains its UTF-8 cursor when replay itself is interrupted', async (t) => {
   sockets = [];
   acknowledgeSocketCommand = () => 0;
@@ -596,8 +638,12 @@ test('MCP create, draft test, begin and reset encode the 2.7.2 top-level schema'
   const source = await connectLocal(t);
   const wire = [];
   respond = (request) => {
-    wire.push([request.url.replace(localOrigin, ''), JSON.parse(request.body)]);
-    return response(200, { code: 0, data: { servers: [] } });
+    const path = request.url.replace(localOrigin, '');
+    const body = JSON.parse(request.body);
+    wire.push([path, body]);
+    return response(200, { code: 0, data: path.endsWith('/servers') ? [
+      { name: body.name, config: { transport: body.transport, command: body.command }, source: 'global', origin: '/mcp.json', mutable: true }
+    ] : {} });
   };
   const stdio = { transport: 'stdio', command: 'mcp-demo', args: ['--quiet'] };
   const http = { transport: 'http', url: 'https://mcp.example.test' };
@@ -656,6 +702,48 @@ async function openSubscribedSsh(source, sessionId, agentIds, hostId = 'ssh') {
   wire.open();
   await flushCalls();
   return wire;
+}
+
+test('ratings use the offered appearance and the documented shown, answer and abandon bodies', async (t) => {
+  const source = await connectReadyLocal(t);
+  const bodies = [];
+  let offer = { id: 'survey-1', survey: 'long_context' };
+  respond = (req) => {
+    assert.ok(req.url.endsWith('/api/v1/sessions/session/rating'));
+    assert.equal(req.method, 'POST');
+    bodies.push(JSON.parse(req.body));
+    return response(200, { code: 0, data: bodies.at(-1).op === 'evaluate' ? { appearance: offer } : null });
+  };
+  assert.deepEqual(await source.evaluateRating('session', 'turn-1', ''), offer);
+  for (const event of ['shown', 'good', 'dismissed', 'abandon']) {
+    await source.reportRating('session', offer.id, event, '');
+  }
+  assert.deepEqual(bodies, [
+    { op: 'evaluate', turn_id: 'turn-1' }, { op: 'shown', appearance_id: 'survey-1' },
+    { op: 'respond', response: 'good', appearance_id: 'survey-1' },
+    { op: 'respond', response: 'dismissed', appearance_id: 'survey-1' }, { op: 'abandon', appearance_id: 'survey-1' }
+  ]);
+  offer = null;
+  assert.equal(await source.evaluateRating('session', 'turn-2', ''), undefined);
+});
+
+for (const supported of [false, true]) {
+  test(`continue uses only the advertised host action (supported=${supported})`, async (t) => {
+    const source = await connectReadyLocal(t);
+    let calls = 0;
+    const paths = supported ? { '/api/v1/sessions/{session_id}:continue': { post: {} } } : {};
+    respond = (req) => {
+      if (req.url.endsWith('/openapi.json')) return response(200, { paths });
+      assert.ok(req.url.endsWith('/api/v1/sessions/session:continue'));
+      assert.equal(req.method, 'POST');
+      assert.deepEqual(JSON.parse(req.body), {});
+      calls++;
+      return response(200, { code: 0, data: { continued: calls === 1 } });
+    };
+    assert.equal(await source.continueSession('session', ''), supported);
+    assert.equal(calls, Number(supported));
+    if (supported) assert.equal(await source.continueSession('session', ''), false);
+  });
 }
 
 function receiveFrame(frame, socket = sockets.at(-1)) {
@@ -824,23 +912,33 @@ test('stopping a subagent updates its main task immediately and isolates child t
   assert.deepEqual(await source.listSessionTasks(sessionId, 'main', ''), []);
 });
 
-test('task action acknowledgements without task data preserve cached subagent details', async (t) => {
+test('task action success codes require matching confirmed task state and leave cache intact on malformed replies', async (t) => {
   const sessionId = 'session';
   const hostId = 'ssh';
   const source = await connectLocal(t, true);
   sockets.at(-1).open();
   await openSubscribedSsh(source, sessionId, ['main'], hostId);
-  const task = { task_id: 'task-sub', kind: 'subagent', child_agent_id: 'agent-sub', status: 'running' };
+  const task = { task_id: 'task-sub', kind: 'subagent', child_agent_id: 'agent-sub', status: 'running', detached: false };
   receiveFrame({ type: 'task.list', session_id: sessionId, agent_id: '', tasks: [task] });
 
-  const detached = await source.backgroundTask(sessionId, 'main', task.task_id, hostId);
-  assert.equal(detached.childAgentId, 'agent-sub');
-  assert.equal((await source.listSessionTasks(sessionId, 'main', hostId))[0].detached, true);
-
-  await source.stopTask(sessionId, 'main', task.task_id, hostId);
-  const [stopped] = await source.listSessionTasks(sessionId, 'main', hostId);
-  assert.deepEqual([stopped.kind, stopped.childAgentId, stopped.detached, stopped.status, stopped.outcome],
-    ['subagent', 'agent-sub', true, 'ended', 'killed']);
+  for (const invalid of [undefined, {}, task, { ...task, status: 'bogus' },
+    { ...task, task_id: 'another', status: 'ended' }, { ...task, session_id: 'another', status: 'ended' }]) {
+    acknowledgeSocketCommand = () => ({ code: 0, task: invalid });
+    await assert.rejects(source.stopTask(sessionId, 'main', task.task_id, hostId), { bizCode: RemoteErrorCode.INVALID_RESPONSE });
+  }
+  for (const invalid of [undefined, {}, task, { ...task, status: 'bogus', detached: true }]) {
+    acknowledgeSocketCommand = () => ({ code: 0, task: invalid });
+    await assert.rejects(source.backgroundTask(sessionId, 'main', task.task_id, hostId), { bizCode: RemoteErrorCode.INVALID_RESPONSE });
+  }
+  const [cached] = await source.listSessionTasks(sessionId, 'main', hostId);
+  assert.deepEqual([cached.childAgentId, cached.detached, cached.status, cached.outcome], ['agent-sub', false, 'running', undefined]);
+  acknowledgeSocketCommand = (command) => ({ code: 0, task: {
+    ...task, child_agent_id: undefined, detached: true,
+    ...(command.type === 'task.stop' ? { status: 'ended', outcome: 'completed' } : {})
+  } });
+  assert.equal((await source.backgroundTask(sessionId, 'main', task.task_id, hostId)).childAgentId, 'agent-sub');
+  const stopped = await source.stopTask(sessionId, 'main', task.task_id, hostId);
+  assert.deepEqual([stopped.detached, stopped.status, stopped.outcome], [true, 'ended', 'completed']);
 });
 
 test('failed task watch is dropped before replay', async (t) => {
@@ -969,6 +1067,12 @@ test('relay routes subscriptions, task commands and HTTP session writes to the o
   await source.subscribeSession('ssh-session');
   await source.subscribeSession('peer-session');
   await source.watchTaskOutput('ssh-session', 'main', 'shared-task', 0);
+  acknowledgeSocketCommand = ({ type, task_id }) => {
+    if (type === 'task.stop' || type === 'task.background') {
+      return { code: 0, task: { task_id, kind: 'shell', status: type === 'task.stop' ? 'ended' : 'running', detached: type === 'task.background' } };
+    }
+    return 0;
+  };
   await source.stopTask('ssh-session', 'main', 'shared-task');
   await source.backgroundTask('peer-session', 'main', 'shared-task');
   await source.unwatchTaskOutput('ssh-session', 'main', 'shared-task');
@@ -2064,9 +2168,11 @@ test('global config reads and encodes 2.8 preferences without overwriting experi
     calls.push([request.method, request.url, request.body === undefined ? undefined : JSON.parse(request.body)]);
     return response(200, { code: 0, data: raw });
   };
-  await source.updateConfig({ secondaryDefaultModel: 'vendor/other', secondaryModelsRawJson: '{"keep":"stale"}' }, 'ssh');
+  const readback = await source.updateConfig({ secondaryDefaultModel: 'vendor/other', secondaryModelsRawJson: '{"keep":"stale"}' }, 'ssh');
   const url = `${localOrigin}/api/v1/hosts/ssh/proxy/api/v1/config`;
-  assert.deepEqual(calls, [['GET', url, undefined], ['POST', url, { secondary_model: { default_model: 'vendor/other' } }]]);
+  assert.deepEqual(calls, [['GET', url, undefined], ['POST', url, { secondary_model: { default_model: 'vendor/other' } }],
+    ['GET', url, undefined]]);
+  assert.equal(readback.secondaryDefaultModel, 'keep');
   for (const rejected of [{ secondaryDefaultModel: '' },
     { secondaryDefaultModel: 'new', secondaryModel: { models: { new: 'Stale cached choice' } } },
     { secondaryModelsRawJson: 'null' }]) {
@@ -2215,10 +2321,11 @@ test('concurrent default model writes recheck the same host and preserve desktop
       }
     } else {
       models['pool-a'] = { description: 'Desktop changed A after GET' };
-      assert.deepEqual(Object.keys(body.secondary_model), ['default_model']);
-      defaultModel = body.secondary_model.default_model;
+      assert.deepEqual(Object.keys(body.secondary_model), ['defaultModel']);
+      defaultModel = body.secondary_model.defaultModel;
+      return response(200, { code: 0, data: { secondary_model: { defaultModel: 'stale' } } });
     }
-    return response(200, { code: 0, data: { secondary_model: { default_model: defaultModel, models } } });
+    return response(200, { code: 0, data: { secondary_model: { defaultModel, models } } });
   };
   const first = source.updateConfig({ secondaryDefaultModel: 'pool-b' });
   const second = source.updateConfig({ secondaryDefaultModel: 'pool-c' });
@@ -2226,8 +2333,8 @@ test('concurrent default model writes recheck the same host and preserve desktop
   assert.deepEqual(events, [['GET', undefined]]);
   releaseFirstGet();
   const [firstResult, secondResult] = await Promise.all([first, second]);
-  assert.deepEqual(events, [['GET', undefined], ['POST', { secondary_model: { default_model: 'pool-b' } }],
-    ['GET', undefined], ['POST', { secondary_model: { default_model: 'pool-c' } }]]);
+  assert.deepEqual(events, [['GET', undefined], ['POST', { secondary_model: { defaultModel: 'pool-b' } }], ['GET', undefined],
+    ['GET', undefined], ['POST', { secondary_model: { defaultModel: 'pool-c' } }], ['GET', undefined]]);
   assert.equal(firstResult.secondaryDefaultModel, 'pool-b');
   assert.equal(secondResult.secondaryDefaultModel, 'pool-c');
   assert.deepEqual(JSON.parse(secondResult.secondaryModelsRawJson), models);
@@ -2729,7 +2836,7 @@ test('Live modern tokens advance through sparse pages and reconcile sourced sess
   const updatedAt = '2026-11-27T00:00:00Z';
   const eventTime = '2026-11-27T00:00:05Z';
   const old = (id, title = id, host_id = '') => ({ id, title, host_id, workspace_id: 'same-ws',
-    updated_at: updatedAt, last_prompt: 'prompt', activity: 'turn' });
+    updated_at: updatedAt, last_prompt: 'prompt', activity: 'turn', pending_interaction: 'approval' });
   const query = { includeHosts: true, pageSize: 3, view: 'by_workspace', archived: 'false' };
   const firstToken = 'desktop/page+2==';
   const secondToken = 'desktop/page+3==';
@@ -2772,10 +2879,92 @@ test('Live modern tokens advance through sparse pages and reconcile sourced sess
   assert.deepEqual(final.items.map(({ id, title, activity, hostId }) => [id, title, activity, hostId]), [
     ['latest', 'Live title', 'idle', ''], ['same-id', 'Peer', 'turn', 'ssh-b']
   ]);
+  assert.equal(final.items.find(({ id }) => id === 'latest')?.pendingInteraction, 'approval',
+    JSON.stringify(final.items.find(({ id }) => id === 'latest')));
   assert.deepEqual(final.unavailableHosts, [{ hostId: 'offline' }]);
   assert.equal(final.hasMore, false);
   assert.deepEqual(requests.filter(({ path }) => path.endsWith('/api/v1/sessions'))
     .map(({ query }) => new URLSearchParams(query).get('page_token')), [null, firstToken, secondToken]);
+});
+
+test('legacy file history uses turn_id and start/end while modern keeps turn_number and before/after', async (t) => {
+  const { source, focus, unsupported } = await relayWithSshHosts(t);
+  focus.selectSession('ws', 'Workspace', 'session', 'Session', 'ssh/a');
+  const requests = [];
+  let version = '2.7.2';
+  unsupported.add('ssh/a');
+  source.addWsListener({ onFrame() {} });
+  await source.refreshMeta('ssh/a');
+  respond = (request) => {
+    requests.push(request.url);
+    const target = new URL(request.url);
+    if (target.pathname.endsWith('/meta')) {
+      return response(200, { code: 0, data: { server_version: version, capabilities: { websocket: false } } });
+    }
+    const content = target.pathname.endsWith('/file-history/content');
+    return response(200, { code: 0, data: content ? { content: { version: 1, content: 'text' } } :
+      { changes: [{ path: 'AppScope/app.json5', status: 'modified', additions: 2, deletions: 2 }], recorded: true } });
+  };
+  const modernChanges = await source.getTurnFileChanges('session', 12, 'ssh/a');
+  await source.getTurnFileContent('session', 12, modernChanges.changes[0].path, 'before', 'ssh/a');
+  version = '2.4.1';
+  await source.refreshMeta('ssh/a');
+  const legacyChanges = await source.getTurnFileChanges('session', 9, 'ssh/a');
+  await source.getTurnFileContent('session', 9, legacyChanges.changes[0].path, 'after', 'ssh/a');
+  const query = (index) => Object.fromEntries(new URL(requests[index]).searchParams);
+  const history = requests.filter((url) => url.includes('/file-history/'));
+  assert.equal(history.length, 4);
+  const queryAt = (index) => Object.fromEntries(new URL(history[index]).searchParams);
+  assert.deepEqual(queryAt(0), { turn_number: '12' });
+  assert.deepEqual(queryAt(1), { turn_number: '12', path: 'AppScope/app.json5', phase: 'before' });
+  assert.deepEqual(queryAt(2), { turn_id: '9' });
+  assert.deepEqual(queryAt(3), { turn_id: '9', path: 'AppScope/app.json5', phase: 'end' });
+  respond = () => response(200, { code: 0, data: { content: null } });
+  const missing = await source.getTurnFileContent('session', 9, 'AppScope/app.json5', 'before', 'ssh/a');
+  assert.equal(missing.version, 0);
+  assert.equal(missing.content, undefined);
+  assert.equal(missing.binary, undefined);
+});
+
+test('legacy status events preserve approvals, outcomes and metadata without phantom background activity', () => {
+  const status = (state) => decodeWsServerFrame(JSON.stringify({
+    type: 'event', session_id: '__global__', timestamp: '2026-12-02T00:00:00Z', payload: {
+      type: 'event.session.status_changed', session_id: 'legacy', status: state, previous_status: 'running'
+    }
+  }));
+  for (const [state, pending] of [['awaiting_approval', 'approval'], ['awaiting_question', 'question']]) {
+    const frame = status(state);
+    assert.equal(frame?.type, 'session');
+    assert.equal(frame.updateKind, 'work');
+    assert.equal(frame.session.hostId, '', JSON.stringify(frame));
+    assert.equal(frame.session.activity, 'turn');
+    assert.equal(frame.session.pendingInteraction, pending);
+  }
+  const aborted = status('aborted');
+  assert.equal(aborted?.session.activity, 'idle');
+  assert.equal(aborted?.session.lastTurnOutcome, 'interrupted');
+  assert.equal(aborted?.session.pendingInteraction, 'none');
+  const idle = status('idle');
+  assert.equal(idle?.session.activity, 'idle');
+  assert.equal(idle?.session.lastTurnOutcome, 'completed');
+  const detached = decodeWsServerFrame(JSON.stringify({ type: 'event.session.work_changed',
+    session_id: 'legacy', busy: true, main_turn_active: false, event_created_at: '2026-12-02T00:00:00Z' }));
+  assert.equal(detached?.session.activity, 'background');
+  assert.equal(detached?.session.activityReported, true);
+  assert.equal(detached?.session.pendingInteractionReported, false);
+  const metadata = decodeWsServerFrame(JSON.stringify({ type: 'session.meta.updated', session_id: 'legacy',
+    patch: { lastPrompt: 'last camel prompt' }, event_created_at: '2026-12-02T00:00:00Z' }));
+  assert.equal(metadata?.session.lastPrompt, 'last camel prompt');
+  assert.equal(metadata?.lastPromptChanged, true);
+});
+
+test('legacy transcript preserves numeric turn ids for file-history requests', () => {
+  const page = decodeLegacyTranscriptPage({ items: [{ kind: 'turn', turnId: 37, ordinal: 1, state: 'completed', steps: [] }] });
+  assert.equal(page.turns.length, 1);
+  assert.equal(page.turns[0].kind, 'agent');
+  assert.equal(page.turns[0].turnNumber, 37);
+  const prefixed = decodeLegacyTranscriptPage({ items: [{ kind: 'turn', turnId: 't37', ordinal: 2, state: 'completed', steps: [] }] });
+  assert.equal(prefixed.turns[0].turnNumber, 37);
 });
 
 test('Live legacy v1 pagination uses real before/after cursors and old archive filters', async (t) => {
@@ -2845,8 +3034,8 @@ function replayFileTransfer(request, origin, transfers) {
   });
 }
 
-test('Live previews receive bounded Range bodies and download each image or PDF only once', async (t) => {
-  const { source, replyWith } = await relayWithSshHosts(t);
+test('Live legacy previews receive bounded Range bodies and download each image or PDF only once', async (t) => {
+  const { source, replyWith, requests } = await relayWithSshHosts(t);
   const fileSize = 8 * 1024 * 1024;
   const cap = 512 * 1024;
   const blockSize = 16 * 1024;
@@ -2859,11 +3048,11 @@ test('Live previews receive bounded Range bodies and download each image or PDF 
     assert.match(url.pathname, /\/hosts\/ssh%2Fa\/proxy\/api\/v1\//);
     const path = url.searchParams.get('path') ?? url.pathname;
     const format = /\.png:download$|\/without-extension(?::download)?$/.test(path) ? 'image/png' :
-      (path.endsWith('.pdf') ? 'application/pdf' : 'text/plain');
+      (path.endsWith('.pdf') ? 'application/pdf' : path.endsWith('.avif') ? 'image/avif' : 'text/plain');
     const media = format !== 'text/plain';
     const total = media ? mediaBodySize : fileSize;
     const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
-    const ignoresRange = path.endsWith('ignored.txt');
+    const ignoresRange = /\/ignored\.txt(?::download)?$/.test(path);
     if (path.includes('/empty')) {
       res.writeHead(416, { 'Content-Range': 'bytes */0' });
       res.end();
@@ -2902,10 +3091,27 @@ test('Live previews receive bounded Range bodies and download each image or PDF 
     if (url.pathname.endsWith('/sessions/files')) {
       return response(200, { code: 0, data: { id: 'files', cwd: '/legacy' } });
     }
-    if (url.pathname.endsWith('ignored.txt:download')) return response(404, { code: 404, msg: 'route not found' });
     if (url.pathname.endsWith('/fs:read')) {
-      assert.equal(JSON.parse(request.body).length, cap);
+      const body = JSON.parse(request.body);
+      assert.equal(body.allow_external_symlinks, true);
+      if (body.offset === undefined) {
+        assert.equal(body.length, cap);
+        assert.equal(body.encoding, undefined);
+      } else {
+        assert.deepEqual(body, { path: '/large.txt', offset: 131, length: 3, encoding: 'base64', allow_external_symlinks: true });
+      }
       return response(200, { code: 40001, msg: 'unsupported action: read' });
+    }
+    if (url.pathname.endsWith(':download')) {
+      if (url.pathname.endsWith('/legacy.avif:download')) {
+        assert.equal(url.searchParams.get('allow_external_symlinks'), 'true');
+        return response(404, { code: 404, msg: 'route not found' });
+      }
+      if (url.pathname.endsWith('/denied.png:download')) {
+        assert.equal(url.searchParams.get('allow_external_symlinks'), null);
+        return response(404, { code: RemoteErrorCode.PATH_NOT_FOUND });
+      }
+      assert.equal(url.searchParams.get('allow_external_symlinks'), 'true');
     }
     if (url.pathname.endsWith('/fs:content') || url.pathname.endsWith(':download')) {
       return replayFileTransfer(request, origin, transfers);
@@ -2918,7 +3124,8 @@ test('Live previews receive bounded Range bodies and download each image or PDF 
   const legacy = await source.readSessionFile(session, { path: 'ignored.txt' }, host);
   assert.deepEqual([legacy.content.length, legacy.size, legacy.truncated], [cap, fileSize, true]);
   assert.deepEqual(transfers.slice(0, 2).map(({ path, range }) => [path, range]), [
-    ['/large.txt', 'bytes=0-524287'], ['/legacy/ignored.txt', 'bytes=0-524287']
+    ['/large.txt', 'bytes=0-524287'],
+    ['/devices/device-a/api/v1/hosts/ssh%2Fa/proxy/api/v1/sessions/files/fs/ignored.txt:download', 'bytes=0-524287']
   ]);
   assert.equal(transfers[0].received, cap);
   assert.ok(transfers[1].received > cap && transfers[1].received <= cap + 2 * blockSize);
@@ -2932,7 +3139,11 @@ test('Live previews receive bounded Range bodies and download each image or PDF 
   const mediaTransfers = [];
   for (const path of ['image.png', '/document.pdf', 'without-extension', '/without-extension']) {
     const start = transfers.length;
+    const requestStart = requests.length;
     const preview = await source.readSessionFile(session, { path }, host);
+    const knownMedia = /\.(png|pdf)$/.test(path);
+    assert.deepEqual(requests.slice(requestStart).filter(({ path }) => /\/fs[:/]/.test(path)).map(({ method }) => method),
+      knownMedia ? ['GET'] : ['POST', 'GET']);
     assert.deepEqual([preview.content, preview.size, preview.isBinary, preview.truncated], ['', mediaBodySize, true, false]);
     const rendered = await source.downloadSessionFileBytes(session, path, host);
     assert.equal(rendered.byteLength, mediaBodySize);
@@ -2944,6 +3155,18 @@ test('Live previews receive bounded Range bodies and download each image or PDF 
     assert.equal(extra, undefined);
     mediaTransfers.push(`${path}=${metadata.received}+${download.received}`);
   }
+  const oldMediaStart = requests.length;
+  const oldMedia = await source.readSessionFile(session, { path: 'legacy.avif', allowExternalSymlinks: true }, host);
+  assert.deepEqual([oldMedia.content, oldMedia.mime, oldMedia.size, oldMedia.truncated], ['', 'image/avif', mediaBodySize, false]);
+  assert.deepEqual(requests.slice(oldMediaStart).map(({ method, path }) => [method, path.split('/').at(-1)]), [
+    ['GET', 'legacy.avif:download'], ['GET', 'files'], ['GET', 'fs:content']
+  ]);
+  assert.deepEqual(transfers.at(-1), { path: '/legacy/legacy.avif', range: 'bytes=0-0', received: 0 });
+  const deniedMediaStart = requests.length;
+  await assert.rejects(source.readSessionFile(session, { path: 'denied.png', allowExternalSymlinks: false }, host), {
+    bizCode: RemoteErrorCode.PATH_NOT_FOUND
+  });
+  assert.deepEqual(requests.slice(deniedMediaStart).map(({ method }) => method), ['GET']);
   t.diagnostic(`8 MiB first-open bytes: HTTP 206=${transfers[0].received}, ignored Range=${transfers[1].received}; media probe+download: ${mediaTransfers.join(', ')}`);
 });
 
@@ -2986,4 +3209,550 @@ test('session page and event identities are reset when the same relay device is 
   const second = await source.loadMoreSessions(query, initial.nextPageToken);
   assert.deepEqual(second.items.map(({ title }) => title), ['account-b']);
   assert.equal(second.groups[0].workspaceId, 'same-workspace');
+});
+
+const previewBytes = 512 * 1024;
+const fsReadMaxBytes = 10 * 1024 * 1024;
+
+function fsReadEnvelope(path, content, mime, fields = {}) {
+  return response(200, { code: 0, data: {
+    path, content, mime, size: Buffer.byteLength(content), encoding: 'utf-8', ...fields
+  } });
+}
+
+function replayRange(request, headers, body) {
+  let cancellation;
+  request.transfer = { destroy: (error) => { cancellation = error; } };
+  request.events.onStatusCodeReceive(206);
+  request.events.onHeaderReceive(headers);
+  if (!cancellation) request.events.onDataReceive(Uint8Array.from(body).buffer);
+  if (cancellation) throw cancellation;
+  return { statusCode: 206, headers };
+}
+
+test('relay previews HTML, JavaScript, CSS and SVG as unchanged UTF-8 from fs:read', async (t) => {
+  const { source, replyWith } = await relayWithSshHosts(t);
+  const fixtures = new Map([
+    ['site/index.html', ['text/html', '<script src="/assets/app.js"></script>']],
+    ['site/app.js', ['application/javascript', 'import "/sessions/app.js";']],
+    ['site/design.css', ['text/css', 'body { background: url("/assets/image.png") }']],
+    ['site/icon.svg', ['image/svg+xml', '<svg><title>图标</title></svg>']]
+  ]);
+  const calls = [];
+  replyWith((request, url) => {
+    if (url.pathname.endsWith(':download')) {
+      calls.push(request.method);
+      const content = '<script>relay()</script>';
+      return replayRange(request, { 'content-type': 'text/html', 'content-range': 'bytes 0-2/3' }, Buffer.from(content));
+    }
+    assert.match(url.pathname, /\/hosts\/ssh%2Fa\/proxy\/api\/v1\/sessions\/session\/fs:read$/);
+    assert.equal(request.headers.cookie, ['code-rc-session', 'test-cookie'].join('='));
+    const payload = JSON.parse(request.body);
+    calls.push([request.method, payload]);
+    const [mime, content] = fixtures.get(payload.path);
+    return fsReadEnvelope(payload.path, content, mime);
+  });
+
+  for (const [path, [mime, content]] of fixtures) {
+    const request = path.endsWith('.css') ? { path, allowExternalSymlinks: true } : { path };
+    const preview = await source.readSessionFile('session', request, 'ssh/a');
+    assert.deepEqual([preview.mime, preview.content, preview.encoding, preview.isBinary], [mime, content, 'utf-8', false]);
+  }
+  await source.readSessionFile('session', { path: 'site/icon.svg', allowExternalSymlinks: false }, 'ssh/a');
+  assert.deepEqual(calls.slice(0, 4), Array.from(fixtures.keys(), (path) => ['POST', {
+    path, length: previewBytes, allow_external_symlinks: true
+  }]));
+  assert.deepEqual(calls.slice(4), [['POST', { path: 'site/icon.svg', length: previewBytes, allow_external_symlinks: false }]]);
+  assert.equal(isPreviewMediaMime('image/svg+xml'), false);
+  assert.equal(isPreviewMediaMime('IMAGE/SVG+XML; charset=UTF-8'), false);
+  assert.equal(isPreviewMediaMime('image/avif'), true);
+  assert.equal(isPreviewMediaMime('application/pdf'), true);
+});
+
+test('fs:read drops binary preview bodies but preserves explicit base64 reads and symlink opt-out', async (t) => {
+  const { source, replyWith, requests } = await relayWithSshHosts(t);
+  const calls = [];
+  replyWith((request, url) => {
+    assert.match(url.pathname, /\/fs:read$/);
+    assert.equal(request.method, 'POST');
+    const payload = JSON.parse(request.body);
+    calls.push(payload);
+    if (payload.path === '/outside.txt') {
+      return response(413, { code: RemoteErrorCode.PATH_ESCAPES_WORKSPACE });
+    }
+    const media = payload.path === 'extensionless';
+    return fsReadEnvelope(payload.path, 'AP8A', media ? 'image/avif' : 'application/octet-stream', {
+      size: 600000, is_binary: !media, truncated: true, encoding: 'base64'
+    });
+  });
+  const media = await source.readSessionFile('session', { path: 'extensionless' });
+  assert.deepEqual([media.content, media.size, media.mime, media.isBinary, media.truncated], ['', 600000, 'image/avif', true, false]);
+  const binary = await source.readSessionFile('session', { path: 'archive.zip' });
+  assert.deepEqual([binary.content, binary.size, binary.mime, binary.isBinary, binary.truncated],
+    ['', 600000, 'application/octet-stream', true, true]);
+  const explicit = await source.readSessionFile('session', {
+    path: 'archive.zip', offset: 4, length: 3, encoding: 'base64', allowExternalSymlinks: false
+  });
+  assert.deepEqual([explicit.content, explicit.encoding], ['AP8A', 'base64']);
+  const requestStart = requests.length;
+  await assert.rejects(source.readSessionFile('session', { path: '/outside.txt', allowExternalSymlinks: false }), {
+    bizCode: RemoteErrorCode.PATH_ESCAPES_WORKSPACE
+  });
+  assert.deepEqual(requests.slice(requestStart).map(({ method }) => method), ['POST']);
+  assert.deepEqual(calls.slice(-2), [
+    { path: 'archive.zip', offset: 4, length: 3, encoding: 'base64', allow_external_symlinks: false },
+    { path: '/outside.txt', length: previewBytes, allow_external_symlinks: false }
+  ]);
+});
+
+test('41302 probes large text and extensionless media but preserves the original binary error', async (t) => {
+  const { source, replyWith } = await relayWithSshHosts(t);
+  const size = 12 * 1024 * 1024;
+  const limitError = { code: RemoteErrorCode.FILE_TOO_LARGE, msg: `${size} bytes > ${fsReadMaxBytes}`, request_id: 'original' };
+  const routes = new Map([
+    ['video.mp4', ['video/mp4', Buffer.from([0, 0, 0, 32, 102, 116, 121, 112])]],
+    ['archive.bin', ['application/octet-stream', Buffer.from('ASCII prefix')]],
+    ['big.log', ['text/plain', Buffer.alloc(previewBytes, 'x')]],
+    ['big-image', ['image/webp', Buffer.from('RIFF')]],
+    ['/big-pdf', ['application/pdf', Buffer.from('%PDF-1.7')]]
+  ]);
+  const calls = [];
+  replyWith((request, url) => {
+    if (url.pathname.endsWith('/fs:read')) {
+      const { path, length, allow_external_symlinks } = JSON.parse(request.body);
+      assert.equal(request.method, 'POST');
+      assert.equal(length, previewBytes);
+      assert.equal(allow_external_symlinks, path !== 'archive.bin');
+      calls.push(['POST', path]);
+      return response(413, limitError);
+    }
+    const path = url.searchParams.get('path') ?? url.pathname.split('/').at(-1).replace(/:download$/, '');
+    const [mime, bytes] = routes.get(path);
+    if (path.startsWith('/')) {
+      assert.match(url.pathname, /\/fs:content$/);
+    } else {
+      assert.match(url.pathname, /:download$/);
+      assert.equal(url.searchParams.get('allow_external_symlinks'), path === 'archive.bin' ? null : 'true');
+    }
+    assert.deepEqual(request.range, { from: 0, to: previewBytes - 1 });
+    assert.equal(request.method, 'GET');
+    calls.push(['GET', path]);
+    return replayRange(request, {
+      'content-type': mime,
+      'content-range': `bytes 0-${bytes.length - 1}/${path === 'big.log' ? '*' : size}`
+    }, bytes);
+  });
+
+  for (const path of ['video.mp4', 'archive.bin']) {
+    const request = path === 'archive.bin' ? { path, allowExternalSymlinks: false } : { path };
+    await assert.rejects(source.readSessionFile('session', request), {
+      bizCode: RemoteErrorCode.FILE_TOO_LARGE, requestId: 'original', message: limitError.msg
+    });
+  }
+  const text = await source.readSessionFile('session', { path: 'big.log' });
+  assert.deepEqual([text.size, text.encoding, text.truncated, text.isBinary], [size, 'utf-8', true, false]);
+  assert.equal(text.content, 'x'.repeat(previewBytes));
+  for (const path of ['big-image', '/big-pdf']) {
+    const media = await source.readSessionFile('session', { path });
+    assert.deepEqual([media.content, media.mime, media.size, media.truncated, media.isBinary],
+      ['', routes.get(path)[0], size, false, true]);
+  }
+  assert.deepEqual(calls, Array.from(routes.keys()).flatMap((path) => [['POST', path], ['GET', path]]));
+});
+
+test('41302 probe propagates missing paths and target changes, retaining the original error otherwise', async (t) => {
+  const { source, replyWith } = await relayWithSshHosts(t);
+  const limitError = { code: RemoteErrorCode.FILE_TOO_LARGE, msg: 'size limit', request_id: 'original' };
+  replyWith((request, url) => {
+    if (url.pathname.endsWith('/fs:read')) return response(413, limitError);
+    assert.ok(request.range);
+    if (url.pathname.endsWith('/gone:download')) return response(404, { code: 404, request_id: 'http-missing' });
+    if (url.pathname.endsWith('/missing:download')) {
+      return response(400, { code: RemoteErrorCode.PATH_NOT_FOUND, request_id: 'path-missing' });
+    }
+    if (url.pathname.endsWith('/switch:download')) source.resetTarget();
+    return response(500, { code: RemoteErrorCode.INTERNAL_ERROR });
+  });
+  await assert.rejects(source.readSessionFile('session', { path: 'gone' }), { httpStatus: 404, requestId: 'http-missing' });
+  await assert.rejects(source.readSessionFile('session', { path: 'missing' }), {
+    bizCode: RemoteErrorCode.PATH_NOT_FOUND, requestId: 'path-missing'
+  });
+  await assert.rejects(source.readSessionFile('session', { path: 'failed' }), {
+    bizCode: RemoteErrorCode.FILE_TOO_LARGE, requestId: 'original'
+  });
+  await assert.rejects(source.readSessionFile('session', { path: 'switch' }), {
+    bizCode: RemoteErrorCode.NETWORK_UNAVAILABLE, recoverable: false
+  });
+});
+
+test('relay Range fallbacks accept rewritten first text ranges and keep unrelated ranges strict', async (t) => {
+  const { source, replyWith } = await relayWithSshHosts(t);
+  const injection = '<script>relay()</script>';
+  const fixtures = new Map([
+    ['/outside.html', { mime: 'text/html; charset=utf-8', content: injection + '<p>ok</p>', range: 'bytes 0-8/9' }],
+    ['/full.html', { mime: 'TEXT/HTML', content: injection + 'x'.repeat(previewBytes), range: `bytes 0-${previewBytes - 1}/${previewBytes}` }],
+    ['/workspace/compat.js', { mime: 'application/javascript', content: 'import "/relay/assets/a";', range: 'bytes 0-18/*' }],
+    ['/workspace/compat.css', { mime: 'text/css', content: 'url("/relay/sessions/a")', range: 'bytes 0-17/50' }],
+    ['/explicit.html', { mime: 'text/html', content: injection, range: 'bytes 0-2/40' }],
+    ['/workspace/icon.svg', { mime: 'image/svg+xml', content: '<svg/>', range: 'bytes 0-5/6' }],
+    ['/strict.bin', { mime: 'application/octet-stream', content: 'extra bytes', range: 'bytes 0-1/2' }],
+    ['/offset.html', { mime: 'text/html', content: injection, range: 'bytes 4-6/7' }],
+    ['/short.html', { mime: 'text/html', content: 'ab', range: 'bytes 0-4/5' }],
+    ['/invalid-total.html', { mime: 'text/html', content: injection, range: 'bytes 0-3/2' }]
+  ]);
+  const transfers = [];
+  const server = createServer((req, res) => {
+    assert.equal(req.headers.cookie, ['code-rc-session', 'test-cookie'].join('='));
+    const file = new URL(req.url, 'http://localhost').searchParams.get('path');
+    const fixture = fixtures.get(file);
+    res.writeHead(206, {
+      'Content-Type': fixture.mime,
+      'Content-Range': fixture.range,
+      'Content-Length': Buffer.byteLength(fixture.content)
+    });
+    res.end(fixture.content);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  replyWith((request, url) => {
+    if (url.pathname.endsWith('/sessions/session')) {
+      return response(200, { code: 0, data: { id: 'session', cwd: '/workspace' } });
+    }
+    if (url.pathname.endsWith('/fs:read')) {
+      const path = JSON.parse(request.body).path;
+      return path.startsWith('/') ? response(413, { code: RemoteErrorCode.PATH_ESCAPES_WORKSPACE }) :
+        response(200, { code: RemoteErrorCode.VALIDATION_FAILED, msg: 'unsupported action: read' });
+    }
+    if (url.pathname.endsWith(':download')) {
+      return response(404, { code: 404, msg: 'route not found' });
+    }
+    assert.match(url.pathname, /\/fs:content$/);
+    const path = url.searchParams.get('path');
+    if (path === '/full.html' || path === '/offset.html') {
+      const fixture = fixtures.get(path);
+      const bytes = Buffer.from(fixture.content);
+      const { from, to } = request.range;
+      transfers.push({ path, range: `bytes=${from}-${to}`, received: bytes.byteLength });
+      return replayRange(request, {
+        'content-type': fixture.mime, 'content-range': fixture.range, 'content-length': String(bytes.byteLength)
+      }, bytes);
+    }
+    return replayFileTransfer(request, origin, transfers);
+  });
+  for (const [path, size, truncated] of [
+    ['/outside.html', 9, false], ['/full.html', previewBytes, true],
+    ['compat.js', fixtures.get('/workspace/compat.js').content.length, false], ['compat.css', 50, true], ['icon.svg', 6, false]
+  ]) {
+    const file = await source.readSessionFile('session', { path });
+    const fixture = fixtures.get(transfers.at(-1).path);
+    assert.deepEqual([file.content, file.size, file.truncated, file.isBinary],
+      [fixture.content.slice(0, previewBytes), size, truncated, false]);
+    assert.equal(transfers.at(-1).range, 'bytes=0-524287');
+  }
+  assert.ok(transfers.find(({ path }) => path === '/full.html').received > previewBytes);
+  for (const request of [
+    { path: '/strict.bin' }, { path: '/offset.html', offset: 4, length: 3 },
+    { path: '/explicit.html', offset: 0, length: 40, encoding: 'utf-8' },
+    { path: '/short.html' }, { path: '/invalid-total.html' }
+  ]) {
+    await assert.rejects(source.readSessionFile('session', request), { bizCode: RemoteErrorCode.INVALID_RESPONSE });
+  }
+});
+
+test('local preview and explicit reads reject a rewritten HTML range', async (t) => {
+  const source = await connectLocal(t);
+  respond = (request) => {
+    if (new URL(request.url).pathname.endsWith('/fs:read')) {
+      return response(404, { code: 404 });
+    }
+    return replayRange(request, {
+      'content-type': 'text/html', 'content-range': 'bytes 0-1/8'
+    }, Buffer.from('ABCDE'));
+  };
+  for (const range of [{}, { offset: 0, length: 8, encoding: 'utf-8' }]) {
+    await assert.rejects(source.readSessionFile('session', { path: '/example.html', ...range }), {
+      bizCode: RemoteErrorCode.INVALID_RESPONSE
+    });
+  }
+});
+
+test('relay web downloads preserve complete original bytes and reject unverifiable responses', async (t) => {
+  const { source, replyWith, requests } = await relayWithSshHosts(t);
+  const rawHtml = Buffer.from('<script src="/assets/original.js"></script>');
+  const rawJs = Buffer.from('const name = "月引";');
+  const rawCss = Buffer.from('/* 月引 */ body { background: url("/assets/illustration.png") }');
+  const original = (path, data, fields = {}) => response(200, { code: 0, data: {
+    path, content: data.toString('base64'), encoding: 'base64', size: data.length, truncated: false, ...fields
+  } });
+  const outcomes = new Map([
+    ['site.html', original('site.html', rawHtml)],
+    ['/workspace/script.js', original('/workspace/script.js', rawJs)],
+    ['theme.css', original('theme.css', rawCss)],
+    ['empty.mjs', original('empty.mjs', Buffer.alloc(0))],
+    ['page-without-extension', original('page-without-extension', rawHtml)],
+    ['large.css', response(413, { code: RemoteErrorCode.FILE_TOO_LARGE })],
+    ['legacy.jsx', response(404, { code: 404 })],
+    ['unsupported.cjs', response(200, { code: RemoteErrorCode.VALIDATION_FAILED, msg: 'unsupported action: read' })],
+    ['/outside.htm', response(413, { code: RemoteErrorCode.PATH_ESCAPES_WORKSPACE })],
+    ['missing.html', response(404, { code: RemoteErrorCode.PATH_NOT_FOUND })],
+    ['truncated.js', original('truncated.js', rawJs, { truncated: true })],
+    ['no-truncated.js', original('no-truncated.js', rawJs, { truncated: undefined })],
+    ['no-content.js', original('no-content.js', rawJs, { content: undefined })],
+    ['no-content-empty.js', original('no-content-empty.js', Buffer.alloc(0), { content: undefined })],
+    ['null.html', response(200, { code: 0, data: null })],
+    ['invalid.js', original('invalid.js', rawJs, { content: '!'.repeat(rawJs.toString('base64').length) })],
+    ['wrong-length.js', original('wrong-length.js', Buffer.from('ab'), { size: 1 })],
+    ['wrong-encoding.js', original('wrong-encoding.js', rawJs, { encoding: 'utf-8' })],
+    ['login.html', response(401, { code: RemoteErrorCode.UNAUTHORIZED })],
+    ['sleep.css', response(504, { code: RemoteErrorCode.INTERNAL_ERROR })]
+  ]);
+  replyWith((request, url) => {
+    assert.equal(request.headers.cookie, ['code-rc-session', 'test-cookie'].join('='));
+    if (url.pathname.endsWith('/fs:read')) {
+      const { path, ...read } = JSON.parse(request.body);
+      assert.equal(request.method, 'POST');
+      assert.equal(request.timeout, 60000);
+      assert.deepEqual(read, { length: fsReadMaxBytes, encoding: 'base64', allow_external_symlinks: true });
+      if (path === 'cancel.js') {
+        source.resetTarget();
+        return response(413, { code: RemoteErrorCode.FILE_TOO_LARGE });
+      }
+      return outcomes.get(path);
+    }
+    assert.match(url.pathname, /\/page-without-extension:download$/);
+    return {
+      statusCode: 200, headers: { 'CONTENT-TYPE': 'Text/HTML; charset=utf-8' },
+      body: Uint8Array.from(Buffer.from('<script>relay()</script>')).buffer
+    };
+  });
+  for (const [path, bytes, methods] of [
+    [' site.html ', rawHtml, ['POST']], ['/workspace/script.js', rawJs, ['POST']],
+    ['theme.css', rawCss, ['POST']], ['empty.mjs', Buffer.alloc(0), ['POST']],
+    ['page-without-extension', rawHtml, ['GET', 'POST']]
+  ]) {
+    const start = requests.length;
+    assert.deepEqual(Buffer.from(await source.downloadSessionFileBytes('session', path, 'ssh/a')), bytes);
+    assert.deepEqual(requests.slice(start).map(({ method }) => method), methods);
+  }
+  for (const [path, code] of [
+    ['large.css', RemoteErrorCode.FILE_TOO_LARGE], ['legacy.jsx', RemoteErrorCode.ORIGINAL_FILE_UNAVAILABLE],
+    ['unsupported.cjs', RemoteErrorCode.ORIGINAL_FILE_UNAVAILABLE], ['/outside.htm', RemoteErrorCode.ORIGINAL_FILE_UNAVAILABLE],
+    ['missing.html', RemoteErrorCode.PATH_NOT_FOUND],
+    ...['truncated.js', 'no-truncated.js', 'no-content.js', 'no-content-empty.js', 'null.html', 'invalid.js',
+      'wrong-length.js', 'wrong-encoding.js'].map((path) => [path, RemoteErrorCode.INVALID_RESPONSE]),
+    ['login.html', RemoteErrorCode.UNAUTHORIZED], ['sleep.css', RemoteErrorCode.HTTP_GATEWAY_TIMEOUT],
+    ['cancel.js', RemoteErrorCode.NETWORK_UNAVAILABLE]
+  ]) {
+    const start = requests.length;
+    await assert.rejects(source.downloadSessionFileBytes('session', path, 'ssh/a'), { bizCode: code });
+    assert.deepEqual(requests.slice(start).map(({ method }) => method), ['POST']);
+  }
+});
+
+for (const [version, route, probeMeta] of [['2.4.1', 'v2', true], ['2.4.1', 'v2', false], ['2.7.2', 'v1', true]]) {
+  test(`MCP ${version} ${probeMeta ? 'advertised' : 'discovered by response'} uses its management schema and preserves full configs`, async (t) => {
+    const source = await connectLocal(t);
+    const legacy = route === 'v2';
+    const calls = [];
+    const configKey = (camel, snake) => legacy ? camel : snake;
+    const stdio = {
+      transport: 'stdio', command: 'runner', args: ['arg with space'], env: { EXAMPLE: 'fixture' }, cwd: '/work',
+      executor: 'local', [legacy ? 'runtime_id' : 'environment_id']: 'fixture-runtime', deferred: false,
+      [configKey('startupTimeoutMs', 'startup_timeout_ms')]: 1234,
+      [configKey('toolTimeoutMs', 'tool_timeout_ms')]: 5678,
+      [configKey('enabledTools', 'enabled_tools')]: [], [configKey('disabledTools', 'disabled_tools')]: ['private']
+    };
+    const http = {
+      transport: 'http', url: 'https://mcp.example.test/service', headers: { 'X-Example': 'fixture' }, auth: 'oauth',
+      [configKey('bearerTokenEnvVar', 'bearer_token_env_var')]: 'EXAMPLE_TOKEN', enabled: false, deferred: true,
+      [configKey('enabledTools', 'enabled_tools')]: ['read'], [configKey('disabledTools', 'disabled_tools')]: []
+    };
+    const entry = (name, config, mutable = true) => ({ name, config, mutable,
+      source: mutable ? 'global' : 'plugin', origin: mutable ? '/mcp.json' : 'plugin-id' });
+    const entries = new Map();
+    respond = (request) => {
+      const path = request.url.replace(localOrigin, '');
+      const body = request.body === undefined ? undefined : JSON.parse(request.body);
+      calls.push([request.method, path, body]);
+      if (path.endsWith('/meta')) return response(200, { code: 0, data: { server_version: version, capabilities: { websocket: false } } });
+      if (legacy && path === '/api/v1/mcp/servers') {
+        assert.equal(request.method, 'GET');
+        return response(200, { code: 0, data: { servers: [] } });
+      }
+      assert.match(path, new RegExp(`^/api/${route}/mcp/servers(?:/|$)`));
+      if (request.method === 'PUT') {
+        const name = decodeURIComponent(path.split('/').at(-1));
+        assert.deepEqual(body, { ...entries.get(name).config, enabled: name === 'service' });
+        entries.get(name).config = body;
+      }
+      return response(200, { code: 0, data: [...entries.values()] });
+    };
+    if (probeMeta) await source.refreshMeta('');
+    assert.deepEqual(await source.listMcpServers(''), []);
+    assert.equal(calls.some(([, path]) => path === '/api/v1/mcp/servers'), !legacy || !probeMeta);
+    entries.set('runner/a', entry('runner/a', stdio));
+    entries.set('service', entry('service', http));
+    entries.set('plugin-id', entry('plugin-id', { transport: 'stdio', command: 'plugin' }, false));
+    const before = await source.listMcpServers('');
+    assert.deepEqual([before[0].config.enabledTools, before[0].config.disabledTools, before[0].config.startupTimeoutMs,
+      before[0].config[legacy ? 'runtimeId' : 'environmentId']], [[], ['private'], 1234, 'fixture-runtime']);
+    assert.deepEqual([before[1].config.enabled, before[1].config.bearerTokenEnvVar, before[2].mutable], [false, 'EXAMPLE_TOKEN', false]);
+    entries.get('runner/a').config = { ...stdio, command: 'changed on desktop', [configKey('disabledTools', 'disabled_tools')]: ['changed'] };
+    calls.length = 0;
+    const off = await source.setMcpServerEnabled('runner/a', false, '');
+    assert.deepEqual([off[0].config.enabled, off[0].config.command, off[0].config.disabledTools], [false, 'changed on desktop', ['changed']]);
+    const on = await source.setMcpServerEnabled('service', true, '');
+    assert.deepEqual([on[1].config.enabled, on[1].config.enabledTools, on[1].config.disabledTools], [true, ['read'], []]);
+    assert.deepEqual(calls.map(([method, path]) => [method, path]), [
+      ['GET', `/api/${route}/mcp/servers`], ['PUT', `/api/${route}/mcp/servers/runner%2Fa`],
+      ['GET', `/api/${route}/mcp/servers`], ['PUT', `/api/${route}/mcp/servers/service`]
+    ]);
+    calls.length = 0;
+    await assert.rejects(source.setMcpServerEnabled('plugin-id', false), { bizCode: RemoteErrorCode.MCP_SERVER_NOT_FOUND });
+    entries.get('service').config = { transport: 'http', url: http.url, [configKey('headerKeys', 'header_keys')]: ['X-Example'] };
+    await assert.rejects(source.setMcpServerEnabled('service', false), { bizCode: RemoteErrorCode.INVALID_RESPONSE });
+    assert.deepEqual(calls.map(([method]) => method), ['GET', 'GET']);
+  });
+}
+
+test('legacy MCP create and draft test encode camelCase fields with the documented runtime_id exception', async (t) => {
+  const source = await connectLocal(t);
+  const calls = [];
+  respond = (request) => {
+    const path = request.url.replace(localOrigin, '');
+    if (path.endsWith('/meta')) {
+      return response(200, { code: 0, data: { server_version: '2.4.1', capabilities: { websocket: false } } });
+    }
+    assert.equal(request.method, 'POST');
+    calls.push([path, JSON.parse(request.body)]);
+    const body = JSON.parse(request.body);
+    const data = path.endsWith('servers:test') ? { success: true, output: 'connected' } :
+      [{ name: body.name, config: { transport: body.transport, command: body.command }, source: 'global', origin: '/mcp.json', mutable: true }];
+    return response(200, { code: 0, data });
+  };
+  await source.refreshMeta('');
+  await source.createMcpServer({ name: 'runner', config: {
+    transport: 'stdio', command: 'runner', runtimeId: 'runtime', startupTimeoutMs: 5000, disabledTools: ['write']
+  } });
+  assert.equal((await source.testMcpServer({ server: { name: 'service', config: {
+    transport: 'http', url: 'https://mcp.example.test', bearerTokenEnvVar: 'TOKEN', toolTimeoutMs: 7000, enabledTools: []
+  } } })).success, true);
+  assert.deepEqual(calls, [
+    ['/api/v2/mcp/servers', { name: 'runner', transport: 'stdio', command: 'runner', runtime_id: 'runtime',
+      startupTimeoutMs: 5000, disabledTools: ['write'] }],
+    ['/api/v2/mcp/servers:test', { server: { name: 'service', transport: 'http', url: 'https://mcp.example.test',
+      bearerTokenEnvVar: 'TOKEN', toolTimeoutMs: 7000, enabledTools: [] } }]
+  ]);
+});
+
+test('queued MCP writes read the result of the preceding replacement and abort when their target changes', async (t) => {
+  const source = await connectLocal(t);
+  const path = '/api/v1/mcp/servers';
+  const requests = [];
+  let config = { transport: 'stdio', command: 'first', disabled_tools: ['old'] };
+  let begin;
+  let release;
+  const started = new Promise((resolve) => { begin = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  respond = async (request) => {
+    const relative = request.url.replace(localOrigin, '');
+    if (relative.endsWith('/meta')) return response(200, { code: 0, data: { server_version: '2.7.2', capabilities: { websocket: false } } });
+    requests.push([request.method, relative]);
+    if (request.method === 'PUT') {
+      config = JSON.parse(request.body);
+      if (requests.length === 1) {
+        begin();
+        await gate;
+      }
+    }
+    return response(200, { code: 0, data: [{ name: 'runner', source: 'global', origin: '/mcp.json', mutable: true, config }] });
+  };
+  const edit = source.updateMcpServer('runner', { transport: 'stdio', command: 'new', disabledTools: ['new'] });
+  await started;
+  const toggle = source.setMcpServerEnabled('runner', false);
+  await flushCalls();
+  assert.deepEqual(requests, [['PUT', `${path}/runner`]]);
+  release();
+  await edit;
+  await toggle;
+  assert.deepEqual(requests, [['PUT', `${path}/runner`], ['GET', path], ['PUT', `${path}/runner`]]);
+  assert.deepEqual(config, { transport: 'stdio', command: 'new', disabled_tools: ['new'], enabled: false });
+
+  let gotRead;
+  let releaseRead;
+  const readStarted = new Promise((resolve) => { gotRead = resolve; });
+  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  const previous = respond;
+  respond = async (request) => {
+    if (request.url.endsWith(path)) {
+      gotRead();
+      await readGate;
+    }
+    return previous(request);
+  };
+  requests.length = 0;
+  const oldTarget = assert.rejects(source.setMcpServerEnabled('runner', true), { bizCode: RemoteErrorCode.NETWORK_UNAVAILABLE });
+  await readStarted;
+  await source.selectTarget('next-device', '');
+  releaseRead();
+  await oldTarget;
+  assert.deepEqual(requests, [['GET', path]]);
+});
+
+test('retained SSH subscriptions release only the original exact channel and respect reference counts', async (t) => {
+  const { source, focus, ssh, peer } = await relayWithSshHosts(t);
+  DataSourceProvider.setActiveDataSource(source);
+  t.after(() => DataSourceProvider.setActiveDataSource(DataSourceProvider.getLiveDataSource()));
+  await source.selectTarget('device-a', 'ssh/a');
+  ssh.open();
+  await flushCalls();
+  focus.selectSession('ws', 'Workspace', 'ssh-session', 'SSH A', 'ssh/a');
+  const snapshot = DataSourceProvider.captureRemoteSource('ssh-session', 'ssh/a');
+  const first = await DataSourceProvider.retainSessionSubscription(snapshot);
+  const second = await DataSourceProvider.retainSessionSubscription(snapshot);
+  await source.selectTarget('device-a', 'ssh-b');
+  peer.open();
+  await flushCalls();
+  focus.selectSession('ws', 'Workspace', 'peer-session', 'SSH B', 'ssh-b');
+  const peerSub = await DataSourceProvider.retainSessionSubscription(DataSourceProvider.captureRemoteSource());
+  const count = (socket) => socket.commands.filter(({ type }) => type === 'unsubscribe').length;
+  await first.release();
+  await first.release();
+  assert.equal(count(ssh), 0);
+  await second.release();
+  assert.equal(count(ssh), 1);
+  assert.equal(count(peer), 0);
+  assert.equal(ssh.commands.at(-1).session_id, 'ssh-session');
+  await peerSub.release();
+  assert.equal(count(peer), 1);
+});
+
+test('retained subscriptions skip cleanup after a device round trip or same-device account switch', async (t) => {
+  let account = 'original-account';
+  const { source, focus, wire } = await relayWithSshHosts(t);
+  const credentials = { getRelayAccountId: () => account, getRelayCookie: () => `cookie-${account}` };
+  source.setCredentialProvider(credentials);
+  source.configureMode('live_relay', region);
+  DataSourceProvider.setActiveDataSource(source);
+  t.after(() => DataSourceProvider.setActiveDataSource(DataSourceProvider.getLiveDataSource()));
+  await source.selectTarget('device-a', 'ssh/a');
+  const original = wire('device-a', 'ssh/a');
+  original.open();
+  await flushCalls();
+  focus.selectSession('ws', 'Workspace', 'same-session', 'SSH A', 'ssh/a');
+  const old = await DataSourceProvider.retainSessionSubscription(DataSourceProvider.captureRemoteSource());
+  await source.selectTarget('device-b', '');
+  await source.selectTarget('device-a', 'ssh/a');
+  const restored = sockets.filter((socket) => socket.url.includes('/hosts/ssh%2Fa/')).at(-1);
+  assert.notEqual(restored, original);
+  restored.open();
+  focus.selectSession('ws', 'Workspace', 'same-session', 'SSH A', 'ssh/a');
+  const existing = await DataSourceProvider.retainSessionSubscription(DataSourceProvider.captureRemoteSource());
+  await old.release();
+  assert.equal(restored.commands.filter(({ type }) => type === 'unsubscribe').length, 0);
+  account = 'another-account';
+  await existing.release();
+  assert.equal(restored.commands.filter(({ type }) => type === 'unsubscribe').length, 0);
 });

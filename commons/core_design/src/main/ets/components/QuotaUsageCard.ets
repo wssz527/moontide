@@ -48,6 +48,39 @@ export function resolveQuotaBarTone(ratio: number): QuotaBarTone {
   return 'normal';
 }
 
+function padTwoDigits(value: number): string {
+  return value < 10 ? `0${value}` : `${value}`;
+}
+
+export function formatQuotaResetHint(rawIso: string, nowMs: number = Date.now()): string {
+  const trimmed: string = rawIso.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const parsedMs: number = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) {
+    return trimmed.indexOf('重置') >= 0 ? trimmed : `重置 ${trimmed}`;
+  }
+  const target: Date = new Date(parsedMs);
+  const now: Date = new Date(nowMs);
+  const timeText: string = `${padTwoDigits(target.getHours())}:${padTwoDigits(target.getMinutes())}`;
+  const todayStart: number = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetDayStart: number = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const dayDiff: number = Math.round((targetDayStart - todayStart) / 86400000);
+  if (dayDiff === 0) {
+    return `今天 ${timeText} 重置`;
+  }
+  if (dayDiff === 1) {
+    return `明天 ${timeText} 重置`;
+  }
+  const month: number = target.getMonth() + 1;
+  const day: number = target.getDate();
+  if (target.getFullYear() === now.getFullYear()) {
+    return `${month}月${day}日 ${timeText} 重置`;
+  }
+  return `${target.getFullYear()}年${month}月${day}日 ${timeText} 重置`;
+}
+
 @ComponentV2
 export struct QuotaUsageMeterLine {
   @Param label: string = '';
@@ -159,7 +192,7 @@ export struct QuotaUsageMeterLine {
       }
 
       if (!this.loading && !this.unavailable && this.resetHint.length > 0) {
-        Text(this.resetHint)
+        Text(formatQuotaResetHint(this.resetHint))
           .fontSize(scaleFontSize(KimiTypography.MICRO, this.fontScale))
           .lineHeight(scaleLineHeight(15, this.fontScale))
           .fontColor(this.palette().textTertiary)
@@ -255,7 +288,7 @@ export struct QuotaUsageCard {
 
           if (this.onTap !== undefined) {
             SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(scaleChromeFontSize(14, this.fontScale))
+              .fontSize(16)
               .fontColor([this.palette().textTertiary])
               .flexShrink(0)
           }

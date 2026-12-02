@@ -305,6 +305,8 @@
 | `GET .../file-history/changes` | `query: turn_number` | `{ changes: [{ path, status, additions, deletions, binary?, oversize? }], recorded }` | 单回合改动文件清单 |
 | `GET .../file-history/content` | `query: turn_number, path, phase?("before"\|"after")` | `{ content: { version, content?, binary? } }` | 回合快照前后文件内容 |
 
+CLI `2.4.1` 的文件历史请求使用 `turn_id`，阶段为 `start` / `end`，不是主基线的 `turn_number` 与 `before` / `after`。客户端仅对探测为 `legacy_2_4` 的宿主发送旧字段。其 `content` 响应可能为 `null`，表示该回合没有可用的文件快照，不应按缺失字段回退读取错误内容；此时映射为 `version: 0` 且不含 `content` / `binary`。保留旧 transcript 显式声明的 `agent` 类型及 `turn_id` 对应的回合号（`t<N>` 与数字 `<N>` 在客户端统一按数字回合键归一），`aborted` / `cancelled` 归约为中断而不是成功。
+
 ### 6.7 二进制上传、下载与导出端点（公网 Cookie 强制约束）
 
 > **鸿蒙端关键约束（Phase 4 / Phase 5 必读）**：在公网中转模式 `https://code-rc.kimi.com/devices/{deviceId}/...` 下，下列全部二进制下载与导出接口**必须携带 `Cookie: code-rc-session=<...>`**。HarmonyOS 原生 `Image(url)` 组件默认不会自动注入应用侧 `AssetStoreKit` 中保存的 HttpOnly Cookie，**严禁将远程 URL 直接传入 `Image(url)` 裸加载**。必须先通过 `RcpClient`（注入 `Cookie: code-rc-session`）拉取字节流至内存（创建 `image.PixelMap`）或写入应用私有沙箱缓存文件后再交给 `Image` / PDF / 代码预览组件。

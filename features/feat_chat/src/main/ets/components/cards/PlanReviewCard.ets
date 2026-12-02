@@ -198,7 +198,7 @@ export struct PlanReviewCard {
   private renderBody(): void {
     Column({ space: KimiSpacing.XS }) {
       Row({ space: KimiSpacing.XS }) {
-        Text('ExitPlanMode')
+        Text('执行计划')
           .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontWeight(600)
           .fontColor(this.palette().accentBlue)
@@ -292,6 +292,9 @@ export struct PlanReviewCard {
         this.row?.status !== 'ended') {
         TextArea({ text: this.feedback, placeholder: '补充审阅意见（可选）' })
           .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+          .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
+          .fontColor(this.palette().textPrimary)
+          .placeholderColor(this.palette().textTertiary)
           .constraintSize({ minHeight: 52 })
           .width('100%')
           .borderRadius(KimiRadius.XS)
@@ -310,17 +313,25 @@ export struct PlanReviewCard {
       }
       Row({ space: KimiSpacing.XS }) {
         if (this.isResolved()) {
-          Text(this.reviewState() === 'approved' ? '✓ 计划已批准并开始执行' : '计划已结束审阅')
-            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-            .fontColor(this.resolvedTone())
-            .layoutWeight(1)
+          Row({ space: 4 }) {
+            if (this.reviewState() === 'approved') {
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(12)
+                .fontColor([this.resolvedTone()])
+            }
+            Text(this.reviewState() === 'approved' ? '计划已批准并开始执行' : '计划已结束审阅')
+              .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+              .fontColor(this.resolvedTone())
+          }
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
         } else if (!this.actionsInDock && !this.decisionSent && this.row?.status !== 'ended') {
           Button(this.submitting ? '提交中…' : '批准计划')
             .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
             .fontColor(this.palette().primaryOnBrand)
             .backgroundColor(this.palette().accentBlue)
             .borderRadius(KimiRadius.PILL)
-            .constraintSize({ minHeight: 34 })
+            .constraintSize({ minHeight: 36 })
             .layoutWeight(1)
             .enabled(!this.submitting && (this.planOptions().length === 0 ||
               (this.row?.planSelectedLabel ?? this.selectedLabel).length > 0))
@@ -333,7 +344,7 @@ export struct PlanReviewCard {
             .fontColor(this.palette().textPrimary)
             .backgroundColor(this.palette().surfaceSubtle)
             .borderRadius(KimiRadius.PILL)
-            .constraintSize({ minHeight: 34 })
+            .constraintSize({ minHeight: 36 })
             .layoutWeight(1)
             .enabled(!this.submitting)
             .onClick(() => {
@@ -343,7 +354,8 @@ export struct PlanReviewCard {
           Text(this.showFeedback ? '收起意见' : '补充意见')
             .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().textTertiary)
-            .padding({ left: 6, right: 6, top: 6, bottom: 6 })
+            .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+            .constraintSize({ minHeight: 36 })
             .onClick(() => {
               this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
                 this.showFeedback = !this.showFeedback;

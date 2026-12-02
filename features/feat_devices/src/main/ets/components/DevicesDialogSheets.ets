@@ -1,5 +1,7 @@
 import {
   AppFontScaleKey,
+  BreakpointState,
+  getBreakpointState,
   getKimiPalette,
   KimiColorPalette,
   KimiRadius,
@@ -23,6 +25,7 @@ export struct RenameInputSheet {
   @Param onCancel?: () => void = undefined;
   @Param onConfirm?: (value: string) => void = undefined;
 
+  @Local private bp: BreakpointState = getBreakpointState();
   @Local private draft: string = '';
 
   aboutToAppear(): void {
@@ -110,7 +113,12 @@ export struct RenameInputSheet {
         }
       }
       .width('100%')
-      .padding(KimiSpacing.SM)
+      .padding({
+        left: KimiSpacing.SM,
+        right: KimiSpacing.SM,
+        top: KimiSpacing.SM,
+        bottom: KimiSpacing.SM + (this.bp.isWideSplitLayout ? 0 : Math.round(this.bp.bottomSafeAreaVp / 2))
+      })
     }
     .width('100%')
     .align(Alignment.Top)

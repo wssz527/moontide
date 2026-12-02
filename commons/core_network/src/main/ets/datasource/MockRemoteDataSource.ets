@@ -131,6 +131,8 @@ import {
   SessionListQuery,
   SessionListResponse,
   SessionListSort,
+  RatingAppearance,
+  RatingEvent,
   SessionSummary,
   SessionWarning,
   SessionWorkspaceGroup,
@@ -2257,6 +2259,31 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
 
   async reloadSession(sessionId: string, _hostId?: string): Promise<SessionSummary> {
     return this.getSession(sessionId);
+  }
+
+  async supportsContinueSession(_hostId?: string): Promise<boolean> {
+    return false;
+  }
+
+  async continueSession(_sessionId: string, _hostId?: string): Promise<boolean> {
+    return false;
+  }
+
+  private readonly closedRatings: Set<string> = new Set<string>();
+
+  async evaluateRating(sessionId: string, turnId: string, hostId?: string): Promise<RatingAppearance | undefined> {
+    const page: AgentTurnsPage = await this.listAgentTurns(sessionId, 'main', undefined, 1, hostId);
+    const turn: ConversationTurnState | undefined = page.turns.filter((item: ConversationTurnState): boolean =>
+      item.kind === 'agent').sort((a: ConversationTurnState, b: ConversationTurnState): number => b.ordinal - a.ordinal)[0];
+    const id: string = `${sessionId}:${turnId}`;
+    return turn?.turnId === turnId && turn.status === 'ended' && !this.closedRatings.has(id)
+      ? { id: id, survey: 'session' } : undefined;
+  }
+
+  async reportRating(_sessionId: string, id: string, event: RatingEvent, _hostId?: string): Promise<void> {
+    if (event !== 'shown') {
+      this.closedRatings.add(id);
+    }
   }
 
   async takeoverSession(sessionId: string, _hostId?: string): Promise<boolean> {

@@ -78,17 +78,18 @@ function createLiveNetwork(timers) {
       createSession: () => ({
         close() {},
         async fetch(request) {
-          const { pathname } = new URL(request.url);
+          const url = new URL(request.url);
+          const { pathname } = url;
           requests.push(pathname);
           if (handleRequest !== undefined) {
-            const response = handleRequest(pathname);
+            const response = handleRequest(pathname, url.searchParams, request);
             if (response !== undefined) return response;
           }
           if (pathname === '/api/v1/meta') {
             return ok({ server_version: '2.7.2', capabilities: { websocket: websocketEnabled } });
           }
           if (pathname === '/api/v1/healthz') return ok({ ok: true });
-          if (pathname === '/api/v1/sessions') return ok({ items: [] });
+          if (pathname === '/api/v1/sessions' || pathname.endsWith('/interactions')) return ok({ items: [] });
           assert.fail(`Unexpected RCP request ${request.method} ${request.url}`);
         }
       })
@@ -119,9 +120,10 @@ function createLiveNetwork(timers) {
   const { LiveRemoteDataSource } = load(join(networkDirectory, 'datasource/LiveRemoteDataSource.ets'));
   const { getWorkspaceFocusStore } = load(join(networkDirectory, 'store/WorkspaceFocusStore.ets'));
   const protocol = load(join(networkDirectory, 'models/ProtocolEnvelope.ets'));
+  const { decodeWsServerFrame } = load(join(networkDirectory, 'transport/LiveWsDecoder.ets'));
   const source = new LiveRemoteDataSource();
   return {
-    source, focus: getWorkspaceFocusStore(), protocol, requests,
+    source, focus: getWorkspaceFocusStore(), protocol, requests, decode: frame => decodeWsServerFrame(JSON.stringify(frame)),
     replyWith: handler => { handleRequest = handler; },
     async select(websocket = false) {
       websocketEnabled = websocket;
@@ -191,12 +193,17 @@ function fixture(withLiveNetwork = false) {
         activeSessionTitle: title, activeHostId: hostId });
       this.remoteFocusRevision += 1;
     },
-    requestJumpToSession(sessionId, interactionId, hostId) {
+    requestJumpToSession(sessionId, interactionId, hostId, refresh = false) {
+      const samePending = this.pendingJumpSessionId === sessionId && this.pendingJumpHostId === hostId;
       Object.assign(this, { pendingJumpSessionId: sessionId, pendingJumpInteractionId: interactionId,
-        pendingJumpHostId: hostId });
+        pendingJumpHostId: hostId, pendingJumpRefresh: samePending ? (this.pendingJumpRefresh || refresh) : refresh });
       this.pendingJumpSeq += 1;
+      notifyMonitors(this, 'pendingJumpSeq');
     },
-    clearPendingJump() { this.pendingJumpSessionId = this.pendingJumpInteractionId = this.pendingJumpHostId = ''; },
+    clearPendingJump() {
+      this.pendingJumpSessionId = this.pendingJumpInteractionId = this.pendingJumpHostId = '';
+      this.pendingJumpRefresh = false;
+    },
     closeSideChatModal() {}, closeSubagentModal() {}, closeAuthLoginSheet() {}
   };
   for (const [key, initial] of [['liveViewRuntimeStatus', 'idle'], ['liveViewStatusDetail', '']]) {
@@ -215,7 +222,9 @@ function fixture(withLiveNetwork = false) {
   const api = {
     listSessions: async () => ({ items: [], unavailableHosts: [] }),
     getSession: async () => { throw new Error('Unexpected session read'); },
+    listAgentTurns: async () => ({ turns: [], hasMore: false }),
     listPendingInteractions: async () => [],
+    respondApproval: async () => {},
     isNotificationEnabled: async () => true,
     isLiveViewEnabled: async () => true,
     requestEnableNotification: async () => assert.fail('Unexpected permission prompt'),
@@ -232,14 +241,18 @@ function fixture(withLiveNetwork = false) {
     getActiveTarget: () => ({ deviceId: focus.activeDeviceId }),
     getMode: () => focus.activeDataSourceMode,
     getRegion: () => focus.activeRelayRegion,
+    configureMode: (mode, region, origin) => {
+      Object.assign(focus, { activeDataSourceMode: mode, activeRelayRegion: region, activeLocalOrigin: origin });
+    },
     selectTarget: async (deviceId, hostId) => { focus.activeDeviceId = deviceId; focus.activeHostId = hostId; },
     addWsListener: listener => wsListeners.add(listener), removeWsListener: listener => wsListeners.delete(listener),
     addConnectionHealthListener: listener => healthListeners.add(listener),
     removeConnectionHealthListener: listener => healthListeners.delete(listener),
     listSessions: async query => { reads.push(['list', query]); return api.listSessions(query); },
     getSession: async (id, _includeHosts, host) => { reads.push(['session', id, host]); return api.getSession(id, host); },
+    listAgentTurns: (...args) => api.listAgentTurns(...args),
     listPendingInteractions: async (id, host) => { reads.push(['pending', id, host]); return api.listPendingInteractions(id, host); },
-    respondApproval: async (...request) => { approvals.push(request); }
+    respondApproval: async (...request) => { approvals.push(request); await api.respondApproval(...request); }
   };
   const captureRemoteSource = (sessionId = focus.activeSessionId, hostId = focus.activeHostId) => ({
     source: ds, mode: ds.getMode(), region: ds.getRegion(), accountId: ds.getMode() === 'live_relay' ? accountId : '',
@@ -287,7 +300,7 @@ function fixture(withLiveNetwork = false) {
     '@kit.LiveViewKit': { liveViewManager: {
       isLiveViewEnabled: () => api.isLiveViewEnabled(),
       LifeCycleMode: { AUTO_STOP_WHEN_APP_TERMINATE: 1 },
-      CapsuleType: { CAPSULE_TYPE_TEXT: 1 }, LayoutType: { LAYOUT_TYPE_PICKUP: 4 },
+      CapsuleType: { CAPSULE_TYPE_TEXT: 1 }, LayoutType: { LAYOUT_TYPE_DEFAULT: -1, LAYOUT_TYPE_PICKUP: 4 },
       startLiveView: async view => { views.push(['start', view]); return api.startLiveView(view); },
       updateLiveView: async view => { views.push(['update', view]); return { resultCode: 0 }; },
       stopLiveView: async view => { views.push(['stop', view]); return api.stopLiveView(view); }
@@ -305,7 +318,8 @@ function fixture(withLiveNetwork = false) {
       RemoteApiError: class RemoteApiError extends Error {}, RemoteErrorCode: { SESSION_NOT_FOUND: 40401 },
       ...network?.protocol,
       getWorkspaceFocusStore: () => focus,
-      DataSourceProvider: { getActiveDataSource: () => ds, captureRemoteSource, isRemoteSourceCurrent }
+      DataSourceProvider: { getActiveDataSource: () => ds, getLiveDataSource: () => ds,
+        setActiveDataSource: source => assert.equal(source, ds), captureRemoteSource, isRemoteSourceCurrent }
     },
     '@kimi/feat_chat': { resolveApprovalRisk: interaction => interaction.approvalRequest?.toolName === 'ExitPlanMode'
       ? 'plan_review' : interaction.risk ?? 'normal' }
@@ -356,11 +370,11 @@ function fixture(withLiveNetwork = false) {
         lastSelectedSessionId: '',
         lastLiveDeviceId: '',
         lastLiveDeviceAlias: '',
-        privacyAgreedVersion: privacyAgreed ? '2026-11-27-v1' : '',
+        privacyAgreedVersion: privacyAgreed ? '2026-11-29-v2' : '',
         privacyLocallyRevoked: false,
         privacyCredentialCleanupPending: false,
-        hasAgreedPrivacyPolicy() { return this.privacyAgreedVersion === '2026-11-27-v1'; },
-        agreePrivacyPolicy() { this.privacyAgreedVersion = '2026-11-27-v1'; this.privacyLocallyRevoked = false; },
+        hasAgreedPrivacyPolicy() { return this.privacyAgreedVersion === '2026-11-29-v2'; },
+        agreePrivacyPolicy() { this.privacyAgreedVersion = '2026-11-29-v2'; this.privacyLocallyRevoked = false; },
         revokePrivacyPolicy() { this.privacyAgreedVersion = ''; this.privacyLocallyRevoked = true; }
       };
       const exports = {};
@@ -370,9 +384,12 @@ function fixture(withLiveNetwork = false) {
           privacyManager: {
             AppPrivacyMgmtType: { FULL_MODE: 0 },
             AppPrivacyType: { PRIVACY_AGREEMENT: 0 },
+            AppPrivacyLinkType: { PRIVACY_STATEMENT_LINK: 1, USER_AGREEMENT_LINK: 2 },
             AppPrivacyResultType: { FULL_MODE_AGREED: 1, DISAGREED: 0 },
-            getAppPrivacyMgmtInfo: () => ({ type: hostedConsent ? 0 : 1 }),
-            getAppPrivacyResult: () => hostedConsent ? [{ type: 0, result: 1 }] : [],
+            getAppPrivacyMgmtInfo: () => ({ type: hostedConsent ? 0 : 1,
+              privacyInfo: options.hostedLinks ?? [{ type: 1, id: 'privacy', versionCode: 2 }] }),
+            getAppPrivacyResult: () => options.hostedResults ??
+              (hostedConsent ? [{ type: 0, result: 1, id: 'privacy', versionCode: 2 }] : []),
             disableService: () => { disabledHosted.push(true); }
           }
         },
@@ -449,11 +466,13 @@ function timestamp(order) {
 }
 
 function summary(id, hostId, activity, pendingInteraction, order, archived = false) {
-  return { id, hostId, title: id, activity, pendingInteraction, updatedAt: timestamp(order), archived };
+  return { id, hostId, title: id, activity, pendingInteraction, updatedAt: timestamp(order), archived,
+    lastTurnOutcome: activity === 'idle' ? 'completed' : undefined };
 }
 
 function sessionReply(id, hostId, activity, pendingInteraction, order) {
-  return ok({ id, host_id: hostId, title: id, activity, pending_interaction: pendingInteraction, updated_at: timestamp(order) });
+  return ok({ id, host_id: hostId, title: id, activity, pending_interaction: pendingInteraction,
+    last_turn_outcome: activity === 'idle' ? 'completed' : undefined, updated_at: timestamp(order) });
 }
 
 function sessionFrame(id, hostId, activity, pendingInteraction, order) {
@@ -688,7 +707,9 @@ test('foreground suppression is scoped to the current session and SSH host', asy
   await nextTick();
   assert.deepEqual(f.approvals, [['session-b', 'approval-b', { kind: 'approval', decision: 'rejected' }, 'ssh-b']]);
   assert.ok(f.cancellations.includes(approval.id));
+  f.api.listPendingInteractions = async () => [];
   f.emit(sessionFrame('session-b', 'ssh-b', 'idle', 'none', 5));
+  f.api.getSession = async (id, host) => summary(id, host, 'idle', 'none', 6);
   f.emit(turnFrame('turn.ended', 'session-a', 'turn-a', 6));
   await nextTick();
   assert.equal(f.completions().length, 1);
@@ -812,6 +833,7 @@ test('reconnect waits for the session summary when a turn moved to background wi
   const [request] = f.notificationsFor('session-b');
   assert.equal(request.wantAgent.wants[0].parameters.interactionId, 'offline-approval');
   assert.equal(f.focus.liveViewStatusDetail, '等待审批');
+  f.api.listPendingInteractions = async () => [];
   f.emit(sessionFrame('session-b', '', 'idle', 'none', 4));
   await nextTick();
   assert.equal(f.focus.hasRunningSession, false);
@@ -999,7 +1021,8 @@ test('a coalesced primary-host approval refresh allows healthy SSH reconciliatio
   const previousSnapshot = deferred();
   const currentSnapshot = deferred();
   let reads = 0;
-  f.api.listPendingInteractions = () => (++reads === 1 ? previousSnapshot.promise : currentSnapshot.promise);
+  f.api.listPendingInteractions = (_id, host) => host === ''
+    ? (++reads === 1 ? previousSnapshot.promise : currentSnapshot.promise) : Promise.resolve([]);
   f.api.getSession = async (id, host) => host === ''
     ? summary(id, host, 'turn', 'approval', 2) : summary(id, host, 'idle', 'none', 2);
   f.coordinator.start();
@@ -1458,6 +1481,8 @@ for (const kind of ['high_risk', 'plan_review']) {
     assert.match(request.content.normal.text, kind === 'high_risk' ? /高危操作待确认/ : /实施计划待审阅/);
     const primary = f.views.at(-1)[1].liveViewData.primary;
     assert.equal(primary.clickAction.wants[0].parameters.hostId, 'ssh-b');
+    assert.equal(primary.layoutData.layoutType, -1);
+    assert.equal(Object.hasOwn(primary.layoutData, 'descPic'), false);
     assert.deepEqual(primary.layoutData.serviceButtons.map(button => [button.name, button.clickAction.actionType]),
       [['查看', 'open']]);
     assert.deepEqual(f.approvals, []);
@@ -1613,6 +1638,7 @@ test('host-tagged turns and global summaries cannot mutate activity originating 
   await nextTick();
   assert.equal(f.focus.hasRunningSession, true);
   assert.equal(f.completions().length, 0);
+  f.api.getSession = async (id, host) => summary(id, host, 'idle', 'none', 5);
   f.emit(turnFrame('turn.ended', 'ssh-session', 'ssh-turn', 5), 'ssh-b');
   await nextTick();
   assert.equal(f.focus.hasRunningSession, false);
@@ -1671,36 +1697,36 @@ test('warm notification Wants are monotonic even when the older SSH lookup retur
     ['newer', 'ssh-new', 'new-ask', 1]);
 });
 
-test('cold notification waits for the remembered account target and verifies before switching computers', async () => {
+test('cold notice chooses its account-bound device before contacting an unrelated remembered device', async () => {
   const f = fixture();
+  const selected = deferred();
+  const lookup = deferred();
   const restoreCalls = [];
-  const vault = {
-    hydrate: async () => {}, hasRelayCookie: () => true, getRelayAccountId: () => 'account-a',
-    getRememberedRelayDeviceId: () => 'older-device'
-  };
-  const target = { region: 'mainland-cn', accountId: 'account-a', deviceId: 'mac-remembered',
-    hostId: 'ssh-remembered', sessionId: 'remembered' };
-  f.provider.bindCredentialProvider = () => {};
-  f.provider.getRememberedRelayTarget = (...args) => { restoreCalls.push(args); return target; };
-  f.provider.resolveRelayDeviceId = (...ids) => ids.find(Boolean);
-  f.provider.switchToLiveRelay = async (region, deviceId) => {
-    restoreCalls.push([region, deviceId]);
-    f.focus.activeDeviceId = deviceId;
-    f.focus.selectSession('work', 'cwd', target.sessionId, 'Remembered session', target.hostId);
+  f.focus.activeDeviceId = '';
+  const vault = { hydrate: async () => {}, hasRelayCookie: () => true, getRelayAccountId: () => 'account-a' };
+  f.provider.getRememberedRelayTarget = () => assert.fail('must not look up a remembered target');
+  f.provider.switchToLiveRelay = () => assert.fail('must not restore an unrelated target');
+  f.provider.getLiveDataSource().selectTarget = async (device, host) => {
+    restoreCalls.push([device, host]);
+    await selected.promise;
+    f.focus.activeDeviceId = device;
   };
   const ability = f.loadAbility(vault);
-  f.api.getSession = async (id, host) => summary(id, host, 'turn', 'question', 2);
+  f.api.getSession = () => lookup.promise;
   ability.onNewWant(await notificationWant(f, noticeRoute(f, 'new', 'ssh-new', 'new-ask', 'account-a', 'mac-new')));
+  const restoring = ability.restoreRemoteSession(ability._abilityPrefs);
+  await nextTick();
+  assert.deepEqual(restoreCalls, [['mac-new', '']]);
+  assert.equal(f.focus.notificationSessionLoading, true);
   assert.deepEqual(f.reads, []);
-  await ability.restoreRemoteSession({ dataSourceMode: 'live_relay', relayRegion: 'mainland-cn', lastLiveDeviceId: 'legacy' });
-  assert.deepEqual(restoreCalls, [['mainland-cn', 'account-a'], ['mainland-cn', 'mac-remembered']]);
-  assert.deepEqual([f.focus.activeDeviceId, f.focus.activeHostId, f.focus.activeSessionId],
-    ['mac-remembered', 'ssh-remembered', 'remembered']);
-  ability.remoteSessionRestored = true;
-  await ability.openNotificationSession();
+  selected.resolve();
+  await nextTick();
   assert.deepEqual(f.reads, [['session', 'new', 'ssh-new']]);
+  lookup.resolve(summary('new', 'ssh-new', 'turn', 'question', 2));
+  await restoring;
   assert.deepEqual([f.focus.activeDeviceId, f.focus.activeHostId, f.focus.activeSessionId, f.focus.pendingJumpInteractionId],
     ['mac-new', 'ssh-new', 'new', 'new-ask']);
+  assert.equal(f.focus.notificationSessionLoading, false);
   ability.onNewWant(await notificationWant(f, noticeRoute(f, 'old-account', '', 'old-ask', 'account-b', 'other-mac')));
   await nextTick();
   assert.equal(f.focus.activeDeviceId, 'mac-new');
@@ -2082,4 +2108,855 @@ test('entry ability window listeners use strict ArkTS without V1 state decorator
   const entry = readFileSync(join(servicesDirectory, '../entryability/EntryAbility.ets'), 'utf8');
   assert.doesNotMatch(entry, /\b(?:any|unknown|Object)\b/);
   assert.doesNotMatch(entry, /@(?:Component|Observed|State|Prop|Link|Provide|Consume|Watch|StorageLink|StorageProp|ObjectLink)\b/);
+});
+
+function emitWire(f, raw, host = '') {
+  const frame = f.network.decode(raw);
+  assert.ok(frame, `Undecoded frame type ${raw.type}`);
+  f.emit(frame, host);
+  return frame;
+}
+
+function interactionReply(id, sessionId, agentId = 'main') {
+  return { interaction_id: id, session_id: sessionId, agent_id: agentId, kind: 'approval', status: 'pending',
+    created_at: timestamp(2), approval_request: { tool_name: 'Bash', action: '执行构建' } };
+}
+
+function modernSession(id, order, fields) {
+  return { type: 'session', change: 'updated', event_created_at: timestamp(order), session: { id, ...fields } };
+}
+
+function modernTurn(id, turnId, agentId, order, status, outcome) {
+  return { type: status === 'running' ? 'turn.started' : 'turn.ended', session_id: id, agent_id: agentId,
+    event_created_at: timestamp(order), turn: { turn_id: turnId, kind: 'agent', status, outcome } };
+}
+
+function legacyEvent(type, sessionId, order, payload) {
+  return { type: 'session_event', session_id: sessionId, timestamp: timestamp(order), payload: { type, ...payload } };
+}
+
+test('legacy metadata and modern partial updates keep the approval until a real failed main turn', async t => {
+  const f = await liveFixture(t);
+  const id = 'legacy-run';
+  const approval = interactionReply('approval', id);
+  let pending = [approval];
+  f.network.replyWith(path => {
+    if (path.endsWith('/interactions')) return ok({ items: pending });
+    if (path.endsWith(`/${id}`)) return ok({ id, busy: false, last_turn_reason: 'failed' });
+  });
+  emitWire(f, legacyEvent('turn.started', id, 1, { turnId: 9, agentId: 'main' }));
+  emitWire(f, { type: 'interaction', event_created_at: timestamp(2), ...approval });
+  await nextTick();
+  const [notice] = f.notificationsFor(id);
+  assert.ok(notice);
+  const meta = emitWire(f, legacyEvent('session.meta.updated', '__global__', 3, { sessionId: id, patch: { title: '新标题' } }));
+  const partial = emitWire(f, modernSession(id, 4, { title: '又一个标题', activity: 'future_mode' }));
+  assert.equal(meta.session.activityReported, false);
+  assert.equal(partial.session.activityReported, false);
+  assert.equal(partial.session.pendingInteractionReported, false);
+  emitWire(f, legacyEvent('event.session.work_changed', '__global__', 5, { sessionId: id, pending_interaction: 'none' }));
+  await nextTick();
+  assert.equal(f.focus.hasRunningSession, true);
+  assert.deepEqual(f.cancellations, []);
+  assert.equal(f.notificationsFor(id).length, 1);
+
+  emitWire(f, legacyEvent('turn.ended', id, 6, { turnId: 9, agentId: 'main', reason: 'failed' }));
+  await nextTick();
+  assert.deepEqual(f.cancellations, []);
+  assert.equal(f.notificationsFor(id).length, 1);
+  pending = [];
+  emitWire(f, { type: 'interaction', ...approval, status: 'ended', event_created_at: timestamp(7) });
+  await nextTick();
+  assert.deepEqual(f.cancellations, [notice.id]);
+  assert.deepEqual(f.notificationsFor(id).map(n => n.content.normal.title), ['会话请求审批', '任务执行失败']);
+  assert.equal(f.focus.hasRunningSession, false);
+});
+
+test('legacy global status keeps approvals, reports interruptions and waits for background work', async t => {
+  const f = await liveFixture(t);
+  const id = 'legacy-global-status';
+  const approval = interactionReply('legacy-approval', id);
+  let pending = [approval];
+  f.network.replyWith(path => {
+    if (path.endsWith('/interactions')) return ok({ items: pending });
+    if (path.endsWith(`/${id}`)) return ok({ id, busy: false, main_turn_active: false });
+  });
+  emitWire(f, legacyEvent('turn.started', id, 1, { turnId: 9, agentId: 'main' }));
+  emitWire(f, { type: 'interaction', event_created_at: timestamp(2), ...approval });
+  await nextTick();
+  assert.equal(f.notificationsFor(id).length, 1);
+  emitWire(f, legacyEvent('event.session.status_changed', '__global__', 3, { session_id: id, status: 'awaiting_approval' }));
+  await nextTick();
+  assert.equal(f.notificationsFor(id).length, 1);
+  assert.equal(f.completions().length, 0);
+  emitWire(f, legacyEvent('turn.ended', id, 4, { turnId: 9, agentId: 'main', reason: 'failed' }));
+  await nextTick();
+  assert.equal(f.notificationsFor(id).length, 1);
+  assert.equal(f.completions().length, 0);
+  const abortedFrame = emitWire(f, legacyEvent('event.session.status_changed', '__global__', 5, { session_id: id, status: 'aborted' }));
+  await nextTick();
+  assert.deepEqual([abortedFrame?.updateKind, abortedFrame?.session.id, abortedFrame?.session.lastTurnOutcome],
+    ['work', id, 'interrupted']);
+  pending = [];
+  emitWire(f, legacyEvent('event.session.work_changed', '__global__', 6,
+    { session_id: id, busy: false, main_turn_active: false, pending_interaction: 'none', last_turn_reason: 'cancelled' }));
+  await nextTick();
+  assert.deepEqual(f.notificationsFor(id).map(n => n.content.normal.title), ['会话请求审批', '任务已中断']);
+  assert.equal(f.completions().length, 0);
+});
+
+test('legacy global status keeps approvals, reports interruptions and waits for background work', async t => {
+  const f = await liveFixture(t);
+  const id = 'legacy-global-status';
+  const approval = interactionReply('legacy-approval', id);
+  let pending = [approval];
+  f.network.replyWith(path => {
+    if (path.endsWith('/interactions')) return ok({ items: pending });
+    if (path.endsWith(`/${id}`)) return ok({ id, busy: false, main_turn_active: false });
+  });
+  emitWire(f, legacyEvent('turn.started', id, 1, { turnId: 9, agentId: 'main' }));
+  emitWire(f, { type: 'interaction', event_created_at: timestamp(2), ...approval });
+  await nextTick();
+  assert.equal(f.notificationsFor(id).length, 1);
+  emitWire(f, legacyEvent('event.session.status_changed', '__global__', 3, { session_id: id, status: 'awaiting_approval' }));
+  await nextTick();
+  assert.equal(f.notificationsFor(id).length, 1);
+  assert.equal(f.completions().length, 0);
+  emitWire(f, legacyEvent('turn.ended', id, 4, { turnId: 9, agentId: 'main', reason: 'failed' }));
+  await nextTick();
+  assert.equal(f.notificationsFor(id).length, 1);
+  assert.equal(f.completions().length, 0);
+  const abortedFrame = emitWire(f, legacyEvent('event.session.status_changed', '__global__', 5, { session_id: id, status: 'aborted' }));
+  await nextTick();
+  assert.deepEqual([abortedFrame?.updateKind, abortedFrame?.session.id, abortedFrame?.session.lastTurnOutcome],
+    ['work', id, 'interrupted']);
+  pending = [];
+  emitWire(f, legacyEvent('event.session.work_changed', '__global__', 6,
+    { session_id: id, busy: false, main_turn_active: false, pending_interaction: 'none', last_turn_reason: 'cancelled' }));
+  await nextTick();
+  assert.deepEqual(f.notificationsFor(id).map(n => n.content.normal.title), ['会话请求审批', '任务已中断']);
+  assert.equal(f.completions().length, 0);
+});
+
+for (const first of ['main', 'aggregate']) {
+  test(`main termination cannot finish while the host reports background work (${first} first)`, async t => {
+    const f = await liveFixture(t);
+    const id = `background-only-${first}`;
+    f.network.replyWith(path => {
+      if (path.endsWith(`/${id}`)) return ok({ id, busy: true, main_turn_active: false });
+    });
+    const main = legacyEvent('turn.ended', id, 3, { turnId: 12, agentId: 'main', reason: 'completed' });
+    const aggregate = legacyEvent('event.session.work_changed', '__global__', 4,
+      { session_id: id, busy: true, main_turn_active: false, pending_interaction: 'none' });
+    emitWire(f, legacyEvent('turn.started', id, 1, { turnId: 12, agentId: 'main' }));
+    if (first === 'main') {
+      emitWire(f, main);
+      await nextTick();
+      emitWire(f, aggregate);
+    } else {
+      emitWire(f, aggregate);
+      emitWire(f, main);
+    }
+    await nextTick();
+    assert.equal(f.completions().length, 0);
+    assert.equal(f.focus.hasRunningSession, true);
+    emitWire(f, legacyEvent('event.session.work_changed', '__global__', 5,
+      { session_id: id, busy: false, main_turn_active: false, pending_interaction: 'none', last_turn_reason: 'completed' }));
+    await nextTick();
+    assert.equal(f.completions().length, 1);
+    assert.equal(f.focus.hasRunningSession, false);
+  });
+}
+
+for (const [label, fallbackToSummary, sessionTimestamp] of [
+  ['nested updated_at', false, 'nested'],
+  ['microseconds older than turn end', true, 'older']
+]) {
+  test(`completion survives a session summary with ${label}`, async t => {
+    const f = await liveFixture(t);
+    const id = `summary-order-${fallbackToSummary ? 'older' : 'nested'}`;
+    const interactions = deferred();
+    f.network.replyWith(path => {
+      if (path.endsWith('/interactions')) return interactions.promise;
+      if (path.endsWith(`/${id}`)) return ok({ id, activity: 'idle', pending_interaction: 'none', last_turn_outcome: 'completed' });
+      if (path.endsWith('/turns')) return ok({ turns: [] });
+    });
+    emitWire(f, modernTurn(id, '21', 'main', 1, 'running'));
+    emitWire(f, modernTurn(id, '21', 'main', 4, 'ended', 'completed'));
+    emitWire(f, { type: 'session', session_id: '__global__', event_created_at: fallbackToSummary ? timestamp(3) : undefined,
+      session: sessionReply(id, '', 'idle', 'none', sessionTimestamp === 'older' ? 3 : 4) });
+    await nextTick();
+    assert.equal(f.completions().length, 0);
+    interactions.resolve(ok({ items: [] }));
+    await nextTick();
+    assert.equal(f.completions().length, 1);
+  });
+}
+
+test('completion accepts an empty confirmation read after a slow pre-termination pending read', async t => {
+  const f = await liveFixture(t);
+  const id = 'pending-before-ending';
+  const approval = interactionReply('expired-approval', id);
+  const first = deferred();
+  const reads = [];
+  f.network.replyWith(path => {
+    if (path.endsWith('/interactions')) {
+      reads.push(true);
+      return reads.length === 1 ? first.promise : ok({ items: [] });
+    }
+    if (path.endsWith(`/${id}`)) return sessionReply(id, '', 'idle', 'none', 3);
+  });
+  emitWire(f, modernTurn(id, '31', 'main', 1, 'running'));
+  emitWire(f, modernSession(id, 2, { activity: 'turn', pending_interaction: 'approval' }));
+  await nextTick();
+  assert.equal(reads.length, 1);
+  emitWire(f, modernTurn(id, '31', 'main', 4, 'ended', 'completed'));
+  emitWire(f, modernSession(id, 5, { activity: 'idle', pending_interaction: 'none', last_turn_outcome: 'completed' }));
+  first.resolve(ok({ items: [approval] }));
+  await nextTick();
+  assert.equal(reads.length, 2);
+  assert.equal(f.completions().length, 1);
+  assert.equal(f.notificationsFor(id).length, 1);
+});
+
+test('aborted and cancelled are explicit interrupted outcomes, not missing outcomes', async t => {
+  const f = await liveFixture(t);
+  for (const [id, outcome] of [['aborted-turn', 'aborted'], ['cancelled-turn', 'cancelled']]) {
+    const frame = f.network.decode(modernTurn(id, '9', 'main', 1, 'ended', outcome));
+    assert.equal(frame.turn.outcome, 'interrupted');
+  }
+});
+
+for (const first of ['main', 'aggregate']) {
+  test(`detached task and child approval block completion when ${first} arrives first`, async t => {
+    const f = await liveFixture(t);
+    const id = 'background-run';
+    const details = deferred();
+    const approval = interactionReply('detached-approval', id, 'child');
+    let pending = [approval];
+    f.network.replyWith(path => {
+      if (path.endsWith('/interactions')) return ok({ items: pending });
+      if (path.endsWith(`/${id}`)) return details.promise;
+    });
+    const task = (order, status) => ({ type: 'task', session_id: id, agent_id: 'main', task_id: 'child-task',
+      child_agent_id: 'child', kind: 'subagent', status, detached: true, event_created_at: timestamp(order) });
+    emitWire(f, modernTurn(id, 't12', 'main', 1, 'running'));
+    emitWire(f, modernTurn(id, 'unrelated', 'child', 2, 'ended', 'failed'));
+    emitWire(f, { type: 'interaction', ...approval, event_created_at: timestamp(3) });
+    const main = modernTurn(id, '12', 'main', 4, 'ended', 'completed');
+    const background = modernSession(id, 5, { activity: 'background', pending_interaction: 'approval' });
+    if (first === 'main') {
+      emitWire(f, main);
+      await nextTick();
+      assert.ok(f.network.requests.includes(`/api/v1/sessions/${id}`));
+      emitWire(f, background);
+    } else {
+      emitWire(f, background);
+      emitWire(f, main);
+    }
+    emitWire(f, task(5, 'running'));
+    details.resolve(sessionReply(id, '', 'background', 'approval', 5));
+    await nextTick();
+    assert.equal(f.completions().length, 0);
+    assert.equal(f.focus.hasRunningSession, true);
+    const idle = modernSession(id, 6, { activity: 'idle', pending_interaction: 'none', last_turn_outcome: 'completed' });
+    emitWire(f, idle);
+    await nextTick();
+    assert.equal(f.completions().length, 0);
+    assert.deepEqual(f.cancellations, []);
+    pending = [];
+    emitWire(f, { type: 'interaction', ...approval, status: 'ended', event_created_at: timestamp(7) });
+    await nextTick();
+    assert.equal(f.completions().length, 0);
+    emitWire(f, task(8, 'ended'));
+    await nextTick();
+    emitWire(f, main);
+    emitWire(f, idle);
+    await nextTick();
+    assert.equal(f.completions().length, 1);
+    assert.equal(f.focus.hasRunningSession, false);
+    assert.equal(f.cancellations.length, 1);
+  });
+}
+
+test('idle summary delivered before main termination cannot mask the newer explicit outcome', async t => {
+  const f = await liveFixture(t);
+  const id = 'idle-first';
+  f.network.replyWith(path => {
+    if (path.endsWith(`/${id}`)) return sessionReply(id, '', 'idle', 'none', 5);
+    if (path.endsWith('/turns')) return ok({ turns: [] });
+  });
+  emitWire(f, modernTurn(id, 'main-turn', 'main', 1, 'running'));
+  emitWire(f, modernSession(id, 5, { activity: 'idle', pending_interaction: 'none', last_turn_outcome: 'completed' }));
+  await nextTick();
+  assert.equal(f.completions().length, 0);
+  emitWire(f, modernTurn(id, 'main-turn', 'main', 4, 'ended', 'failed'));
+  await nextTick();
+  assert.deepEqual(f.notificationsFor(id).map(n => n.content.normal.title), ['任务执行失败']);
+});
+
+for (const event of ['archived', 'deleted', 'missing', 'unknown-modern', 'unknown-legacy']) {
+  test(`${event} clears activity without reporting success`, async t => {
+    const f = await liveFixture(t);
+    const id = `not-success-${event}`;
+    const approval = interactionReply('approval', id);
+    f.network.replyWith(path => {
+      if (path.endsWith(`/${id}`)) return event === 'missing' ? httpResponse(404, { code: 40401, msg: 'not found' }) :
+        sessionReply(id, '', 'idle', 'none', 5);
+    });
+    emitWire(f, modernTurn(id, '9', 'main', 1, 'running'));
+    emitWire(f, { type: 'interaction', ...approval, event_created_at: timestamp(2) });
+    await nextTick();
+    const [notice] = f.notificationsFor(id);
+    if (event === 'archived' || event === 'deleted') {
+      emitWire(f, { ...modernSession(id, 3, { archived: event === 'archived' }), change: event });
+      emitWire(f, modernTurn(id, '9', 'main', 4, 'ended', 'completed'));
+    } else if (event === 'unknown-legacy') {
+      const ended = emitWire(f, legacyEvent('turn.ended', id, 4, { agentId: 'main', turnId: 9, reason: 'future' }));
+      assert.equal(ended.turn.outcome, undefined);
+    } else {
+      emitWire(f, modernTurn(id, '9', 'main', 4, 'ended', event === 'missing' ? 'completed' : 'future'));
+    }
+    await nextTick();
+    assert.equal(f.focus.hasRunningSession, false);
+    assert.deepEqual(f.notificationsFor(id).map(n => n.content.normal.title), ['会话请求审批']);
+    assert.ok(f.cancellations.includes(notice.id));
+  });
+}
+
+test('reconnect visits page two and retrieves an approval for the fifty-first busy session on its SSH host', async t => {
+  const f = await liveFixture(t);
+  const pageTokens = [];
+  f.network.replyWith((path, query) => {
+    if (path === '/api/v1/sessions') {
+      const token = query.get('page_token');
+      pageTokens.push(token);
+      return token ? ok({ items: [{ id: 'busy-51', activity: 'background', pending_interaction: 'approval', host_id: 'ssh-51' }] }) :
+        ok({ items: Array.from({ length: 50 }, (_, i) => ({ id: `busy-${i + 1}`, activity: 'turn', pending_interaction: 'none' })),
+          next_page_token: 'page-two', has_more: true });
+    }
+    if (path === '/api/v1/hosts/ssh-51/proxy/api/v1/sessions/busy-51/interactions') {
+      return ok({ items: [interactionReply('page-two-approval', 'busy-51')] });
+    }
+  });
+  f.reconnect('');
+  await nextTick();
+  assert.deepEqual(pageTokens, [null, 'page-two']);
+  const [notice] = f.notificationsFor('busy-51');
+  assert.deepEqual([notice?.wantAgent.wants[0].parameters.hostId, notice?.wantAgent.wants[0].parameters.interactionId],
+    ['ssh-51', 'page-two-approval']);
+});
+
+test('late second discovery page cannot publish notifications after the target changes', async t => {
+  const f = fixture();
+  t.after(() => f.coordinator.dispose());
+  const secondPage = deferred();
+  f.api.listSessions = query => query.pageToken ? secondPage.promise :
+    Promise.resolve({ items: [], nextPageToken: 'next', hasMore: true, unavailableHosts: [] });
+  f.coordinator.start();
+  await nextTick();
+  assert.equal(f.reads.filter(([kind]) => kind === 'list').length, 2);
+  f.api.listSessions = async () => ({ items: [], unavailableHosts: [] });
+  f.setAccount('other-account');
+  f.changeFocus('activeDeviceId', 'other-mac');
+  secondPage.resolve({ items: [summary('old-target', 'ssh-old', 'background', 'approval', 2)], unavailableHosts: [] });
+  await nextTick();
+  assert.deepEqual(f.reads.filter(([kind]) => kind === 'pending'), []);
+  assert.deepEqual(f.publications, []);
+});
+
+for (const failAt of ['read', 'write']) {
+  test(`approval ${failAt} failure updates the same notification with a working retry`, async t => {
+    const f = fixture();
+    t.after(() => f.coordinator.dispose());
+    f.coordinator.start();
+    await nextTick();
+    const approval = interaction('retry-original', 'approval', 2);
+    let failed = false;
+    f.api.listPendingInteractions = async () => {
+      if (failAt === 'read' && !failed) { failed = true; throw new Error('offline'); }
+      return [approval];
+    };
+    f.api.respondApproval = async () => {
+      if (failAt === 'write' && !failed) { failed = true; throw new Error('offline'); }
+    };
+    f.emit(interactionFrame('approval-session', approval, 2), 'ssh-retry');
+    await nextTick();
+    const [notice] = f.notificationsFor('approval-session');
+    f.choose(notice, '允许');
+    await nextTick();
+    const [, retry] = f.notificationsFor('approval-session');
+    assert.equal(retry.id, notice.id);
+    assert.match(retry.content.normal.text, /审批未确认，请重试/);
+    assert.deepEqual(retry.actionButtons, notice.actionButtons);
+    assert.deepEqual(f.cancellations, []);
+    f.choose(retry, '允许');
+    await nextTick();
+    assert.deepEqual(f.approvals, Array(failAt === 'write' ? 2 : 1).fill([
+      'approval-session', 'retry-original', { kind: 'approval', decision: 'approved' }, 'ssh-retry'
+    ]));
+    assert.deepEqual(f.cancellations, [notice.id]);
+  });
+}
+
+test('a changed approval payload cannot be answered with an earlier direct action', async t => {
+  const f = fixture();
+  t.after(() => f.coordinator.dispose());
+  f.coordinator.start();
+  await nextTick();
+  const approval = interaction('original-payload', 'approval', 1);
+  f.emit(interactionFrame('approval-session', approval, 1), '');
+  await nextTick();
+  const [notice] = f.notificationsFor('approval-session');
+  f.api.listPendingInteractions = async () => [{ ...approval,
+    approvalRequest: { ...approval.approvalRequest, action: '另一条命令' } }];
+  f.choose(notice, '允许');
+  await nextTick();
+  const [, openOnly] = f.notificationsFor('approval-session');
+  assert.deepEqual(f.approvals, []);
+  assert.equal(openOnly.id, notice.id);
+  assert.equal(openOnly.actionButtons, undefined);
+  f.choose(notice, '允许');
+  await nextTick();
+  assert.deepEqual(f.approvals, []);
+});
+
+function compileChatJumpHandler() {
+  const filename = join(__dirname, '../../../features/feat_chat/src/main/ets/components/ChatStagePanel.ets');
+  const source = readFileSync(filename, 'utf8');
+  const start = source.indexOf('  onInteractionJumpChanged(): void {');
+  const end = source.indexOf("\n  @Monitor('focus.lastSessionMutationSeq'", start);
+  assert.ok(start >= 0 && end > start);
+  const code = ts.transpileModule(`class ChatStagePanel {
+    clearRestoreTimer() {}
+    scrollToBottom() {}
+    isCurrentStage(revision) { return revision === this.controller.attachmentRevision; }
+    clearReadingAnchor() {}
+    requestFollowBottom() {}
+    ${source.slice(start, end)}
+  }
+  return ChatStagePanel;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function(code)();
+}
+
+test('same-session completion keeps the displayed chat and refreshes once after validation', async () => {
+  const f = fixture();
+  const details = deferred();
+  const ability = f.loadAbility();
+  ability.remoteSessionRestored = true;
+  f.focus.drawerOpen = true;
+  f.api.getSession = () => details.promise;
+  const stage = new (compileChatJumpHandler())();
+  const refreshes = [];
+  Object.assign(stage, {
+    focus: f.focus, disposed: false, focusedInteractionId: '', selectedSessionId: () => f.focus.activeSessionId,
+    controller: { loadState: 'ready', isAttachedTo: id => id === 'session-a', refreshInPlace: async () => { refreshes.push(true); },
+      hasEndedInteraction: () => false }
+  });
+  f.recordMonitor(stage, ['focus.pendingJumpSeq', 'controller.interactionSnapshotRevision',
+    'controller.interactionUpdateRevision', 'controller.loadState', 'controller.attachmentRevision'],
+    stage.onInteractionJumpChanged);
+  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'session-a', '', '')));
+  await nextTick();
+  assert.equal(f.focus.drawerOpen, false);
+  assert.equal(f.focus.notificationSessionLoading, false);
+  assert.equal(f.focus.activeSessionId, 'session-a');
+  assert.deepEqual(refreshes, [true], JSON.stringify({ pending: f.focus.pendingJumpSessionId,
+    seq: f.focus.pendingJumpSeq, calls: f.monitorCalls.filter(call => call[0] === 'add').map(call => call[1]) }));
+  details.resolve(summary('session-a', '', 'idle', 'none', 3));
+  await nextTick();
+  stage.onInteractionJumpChanged();
+  stage.onInteractionJumpChanged();
+  assert.deepEqual(refreshes, [true]);
+  assert.equal(f.focus.remoteFocusRevision, 0);
+});
+
+test('same-session approval jump starts an in-place history refresh and retains interaction focus', async () => {
+  const f = fixture();
+  const details = deferred();
+  const ability = f.loadAbility();
+  ability.remoteSessionRestored = true;
+  f.api.getSession = () => details.promise;
+  const stage = new (compileChatJumpHandler())();
+  const refreshes = [];
+  Object.assign(stage, {
+    focus: f.focus, disposed: false, focusedInteractionId: '', jumpRequestedSeq: -1, jumpSnapshotBaseline: 0,
+    interactionFocusSeq: 0, selectedSessionId: () => f.focus.activeSessionId,
+    controller: {
+      loadState: 'ready', isAttachedTo: id => id === 'session-a', hasEndedInteraction: () => false,
+      interactionSnapshotRevision: 1, pendingApprovals: [{ interactionId: 'approval' }], pendingQuestions: [],
+      refreshPendingInteractions: () => { stage.controller.interactionSnapshotRevision += 1; },
+      refreshInPlace: () => { refreshes.push(true); }
+    },
+    showToast: message => { throw new Error(message); }
+  });  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'session-a', '', 'approval')));
+  await nextTick();
+  stage.onInteractionJumpChanged();
+  assert.deepEqual(refreshes, [true]);
+  assert.equal(stage.focusedInteractionId, 'approval');
+  assert.equal(stage.interactionFocusSeq, 1);
+  assert.equal(f.focus.pendingJumpInteractionId, '');
+  details.resolve(summary('session-a', '', 'idle', 'none', 3));
+  await nextTick();
+  stage.onInteractionJumpChanged();
+  assert.deepEqual(refreshes, [true]);
+  assert.equal(f.focus.pendingJumpSeq, 1);
+  assert.equal(f.focus.notificationSessionLoading, false);
+});
+
+for (const result of ['archived', 'auth error', 'wrong SSH']) {
+  test(`warm notification shows loading and restores the current chat on ${result}`, async () => {
+    const f = fixture();
+    const details = deferred();
+    const ability = f.loadAbility();
+    const toasts = [];
+    ability.mainWindow = { getUIContext: () => ({ getPromptAction: () => ({ showToast: args => toasts.push(args) }) }) };
+    ability.remoteSessionRestored = true;
+    f.api.getSession = async () => {
+      await details.promise;
+      if (result === 'auth error') throw new Error('401');
+      return summary('new-session', result === 'wrong SSH' ? 'other-host' : 'ssh-target', 'idle', 'none', 4,
+        result === 'archived');
+    };
+    ability.onNewWant(await notificationWant(f, noticeRoute(f, 'new-session', 'ssh-target', '')));
+    await nextTick();
+    assert.equal(f.focus.notificationSessionLoading, true);
+    assert.equal(f.focus.activeSessionId, 'session-a');
+    details.resolve();
+    await nextTick();
+    assert.equal(f.focus.notificationSessionLoading, false);
+    assert.equal(f.focus.activeSessionId, 'session-a');
+    assert.equal(f.focus.pendingJumpSeq, 0);
+    assert.equal(toasts.length, 1);
+  });
+}
+
+test('older notification response cannot clear the loading state or apply after a newer Want', async () => {
+  const f = fixture();
+  const ability = f.loadAbility();
+  ability.remoteSessionRestored = true;
+  const older = deferred();
+  const newer = deferred();
+  f.api.getSession = id => id === 'older' ? older.promise : newer.promise;
+  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'older', '', '')));
+  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'newer', 'ssh-new', '')));
+  older.resolve(summary('older', '', 'idle', 'none', 2));
+  await nextTick();
+  assert.equal(f.focus.notificationSessionLoading, true);
+  assert.equal(f.focus.activeSessionId, 'session-a');
+  newer.resolve(summary('newer', 'ssh-new', 'idle', 'none', 3));
+  await nextTick();
+  assert.equal(f.focus.notificationSessionLoading, false);
+  assert.deepEqual([f.focus.activeSessionId, f.focus.activeHostId, f.focus.pendingJumpRefresh, f.focus.pendingJumpSeq],
+    ['newer', 'ssh-new', false, 1]);
+});
+
+for (const [condition, expected] of [
+  ['matching hosted identity and version', true], ['older hosted version', false], ['different policy ID', false],
+  ['user agreement link only', false], ['older local policy', false], ['local revocation', false],
+  ['credential cleanup pending', false], ['hosted declined', false]
+]) {
+  test(`FULL_MODE import handles ${condition}`, () => {
+    const f = fixture();
+    const record = { type: 0, result: condition === 'hosted declined' ? 0 : 1,
+      id: condition === 'different policy ID' ? 'old-privacy' : 'privacy',
+      versionCode: condition === 'older hosted version' ? 1 : 2 };
+    const ability = f.loadAbility({}, {
+      privacyAgreed: false, hostedConsent: true, hostedResults: [record],
+      hostedLinks: [{ type: condition === 'user agreement link only' ? 2 : 1, id: 'privacy', versionCode: 2 }]
+    });
+    if (condition === 'older local policy') ability._abilityPrefs.privacyAgreedVersion = '2026-11-27-v1';
+    if (condition === 'local revocation') ability._abilityPrefs.privacyLocallyRevoked = true;
+    if (condition === 'credential cleanup pending') ability._abilityPrefs.privacyCredentialCleanupPending = true;
+    ability.initializePrivacyConsent(ability._abilityPrefs);
+    assert.equal(f.focus.privacyConsentAccepted, expected);
+    if (condition === 'older local policy') assert.equal(ability._abilityPrefs.privacyAgreedVersion, '2026-11-27-v1');
+  });
+}
+
+test('fast getSession resolution before monitor delivery preserves same-session refresh intent', async () => {
+  const f = fixture();
+  const ability = f.loadAbility();
+  ability.remoteSessionRestored = true;
+  f.api.getSession = async () => summary('session-a', '', 'idle', 'none', 4);
+  const stage = new (compileChatJumpHandler())();
+  const refreshes = [];
+  Object.assign(stage, {
+    focus: f.focus, disposed: false, focusedInteractionId: '', selectedSessionId: () => f.focus.activeSessionId,
+    controller: { loadState: 'ready', isAttachedTo: id => id === 'session-a', refreshInPlace: async () => { refreshes.push(true); },
+      hasEndedInteraction: () => false }
+  });
+  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'session-a', '', '')));
+  await nextTick();
+  assert.equal(f.focus.pendingJumpRefresh, true);
+  assert.equal(f.focus.pendingJumpSeq, 1);
+  f.focus.requestJumpToSession('session-a', '', '', false);
+  assert.equal(f.focus.pendingJumpRefresh, true);
+  stage.onInteractionJumpChanged();
+  assert.deepEqual(refreshes, [true]);
+  assert.equal(f.focus.pendingJumpRefresh, false);
+
+  const realFocus = createLiveNetwork(f.timers).focus;
+  realFocus.requestJumpToSession('session-a', '', 'ssh-a', true);
+  realFocus.requestJumpToSession('session-a', '', 'ssh-a', false);
+  assert.equal(realFocus.pendingJumpRefresh, true);
+  realFocus.clearPendingJump();
+  assert.equal(realFocus.pendingJumpRefresh, false);
+});
+
+test('LiveViewBridge builds LAYOUT_TYPE_DEFAULT payload without PICKUP descPic and guards empty text', async () => {
+  const f = fixture();
+  const bridge = new f.LiveViewBridge(f.focus);
+  bridge.show(true, {
+    key: 'run-1', title: '   ', status: '', detail: ' ',
+    open: async () => ({ actionType: 'open' })
+  });
+  await nextTick();
+  assert.equal(f.views.length, 1);
+  const view = f.views[0][1];
+  assert.equal(view.liveViewData.primary.layoutData.layoutType, -1);
+  assert.equal(Object.hasOwn(view.liveViewData.primary.layoutData, 'descPic'), false);
+  assert.equal(view.liveViewData.primary.title, '月引');
+  assert.equal(view.liveViewData.capsule.icon, 'live_capsule_icon.png');
+  assert.equal(view.liveViewData.capsule.backgroundColor, '#FF1783FF');
+  assert.equal(view.liveViewData.capsule.title, '运行中');
+  assert.equal(view.liveViewData.primary.content[0].text, '运行中');
+});
+
+test('turn.ended carrying status aborted without outcome notifies interrupted instead of running or completed', async t => {
+  const f = fixture();
+  t.after(() => f.coordinator.dispose());
+  const decoder = createLiveNetwork(f.timers);
+  t.after(() => decoder.source.dispose());
+  f.prefs.liveViewEnabled = false;
+  f.focus.appInForeground = false;
+  f.api.getSession = async () => summary('session-a', '', 'idle', 'none', 1);
+  f.coordinator.start();
+  await nextTick();
+  f.emit(decoder.decode({
+    type: 'turn.started', session_id: 'session-a', agent_id: 'main',
+    turn: { id: 't1', ordinal: 1, status: 'running' }
+  }));
+  await nextTick();
+  const endedFrame = decoder.decode({
+    type: 'turn.ended', session_id: 'session-a', agent_id: 'main',
+    turn: { id: 't1', ordinal: 1, status: 'aborted' }
+  });
+  assert.equal(endedFrame.turn.status, 'ended');
+  assert.equal(endedFrame.turn.outcome, 'interrupted');
+  f.emit(endedFrame);
+  f.emit(decoder.decode({
+    type: 'session', session_id: 'session-a',
+    session: { id: 'session-a', title: '中断验证', activity_status: 'idle', pending_interaction: 'none' }
+  }));
+  await nextTick();
+  assert.equal(f.publications.length, 1);
+  assert.match(f.publications[0].content.normal.title, /任务已中断/);
+});
+
+
+for (const mismatch of ['account', 'region', 'local preference']) {
+  test(`cold notification waits for restoration and retains its route on a ${mismatch} mismatch`, async () => {
+    const f = fixture();
+    const restored = deferred();
+    const localOrigin = 'http://localhost:3000';
+    const vault = { hydrate: async () => {}, hasRelayCookie: () => true,
+      getRelayAccountId: () => mismatch === 'account' ? 'another-account' : 'account-a',
+      getLocalBaseUrl: () => localOrigin, getLocalBearerToken: () => 'local-token' };
+    const ability = f.loadAbility(vault);
+    const prefs = ability._abilityPrefs;
+    if (mismatch === 'region') prefs.relayRegion = 'global';
+    if (mismatch === 'local preference') prefs.dataSourceMode = 'live_local';
+    f.provider.getRememberedRelayTarget = () => ({ deviceId: 'remembered' });
+    f.provider.resolveRelayDeviceId = device => device;
+    const restoreCalls = [];
+    f.provider.switchToLiveRelay = async (region, device) => {
+      restoreCalls.push(['relay', region, device]);
+      await restored.promise;
+      f.focus.activeRelayRegion = region;
+      f.setAccount(vault.getRelayAccountId());
+      f.focus.activeDeviceId = device;
+    };
+    f.provider.switchToLiveLocal = async origin => {
+      restoreCalls.push(['local', origin]);
+      await restored.promise;
+      f.provider.getLiveDataSource().configureMode('live_local', 'mainland-cn', origin);
+      f.focus.activeDeviceId = 'local-mac';
+    };
+    const selected = [];
+    f.provider.getLiveDataSource().selectTarget = async (device, host) => {
+      selected.push([device, host]);
+      f.focus.activeDeviceId = device;
+    };
+    f.api.getSession = async (id, host) => summary(id, host, 'idle', 'none', 2);
+    const route = noticeRoute(f, 'notice-session', 'ssh-notice', '', 'account-a', 'notice-mac');
+    ability.onNewWant(await notificationWant(f, route));
+    const restoring = ability.restoreRemoteSession(prefs);
+    await nextTick();
+    assert.deepEqual(restoreCalls, mismatch === 'local preference'
+      ? [['local', localOrigin]] : [['relay', prefs.relayRegion, 'remembered']]);
+    assert.equal(f.focus.notificationSessionLoading, true);
+    assert.deepEqual(selected, []);
+    assert.deepEqual(f.reads, []);
+
+    restored.resolve();
+    await restoring;
+    assert.deepEqual(selected, []);
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(ability.pendingNotificationRoute, route);
+    assert.equal(f.focus.notificationSessionLoading, false);
+
+    f.setAccount('account-a');
+    f.provider.getLiveDataSource().configureMode('live_relay', 'mainland-cn', '');
+    await ability.openNotificationSession();
+    assert.deepEqual(selected, [['notice-mac', '']]);
+    assert.deepEqual(f.reads, [['session', 'notice-session', 'ssh-notice']]);
+    assert.equal(f.focus.activeSessionId, 'notice-session');
+    assert.equal(ability.pendingNotificationRoute, undefined);
+    assert.equal(f.focus.notificationSessionLoading, false);
+  });
+}
+
+test('a cold notification matching the preferred local origin opens directly', async () => {
+  const f = fixture();
+  const origin = 'http://localhost:3000';
+  const ability = f.loadAbility({ hydrate: async () => {}, getLocalBaseUrl: () => `${origin}/` });
+  const prefs = ability._abilityPrefs;
+  prefs.dataSourceMode = 'live_local';
+  prefs.lastLiveDeviceId = 'local-mac';
+  f.provider.switchToLiveLocal = () => assert.fail('matching local route should open directly');
+  const selected = [];
+  f.provider.getLiveDataSource().selectTarget = async (device, host) => {
+    selected.push([device, host]);
+    f.focus.activeDeviceId = device;
+  };
+  f.api.getSession = async (id, host) => summary(id, host, 'idle', 'none', 2);
+  const route = new f.routes.NotificationSessionRoute('local-session', '', '', 'local-mac', 'live_local',
+    'mainland-cn', '', origin);
+  ability.onNewWant(await notificationWant(f, route));
+  await ability.restoreRemoteSession(prefs);
+  assert.deepEqual(selected, [['local-mac', '']]);
+  assert.deepEqual(f.reads, [['session', 'local-session', '']]);
+  assert.equal(f.focus.activeSessionId, 'local-session');
+  assert.equal(ability.pendingNotificationRoute, undefined);
+  assert.equal(f.focus.notificationSessionLoading, false);
+});
+
+test('only the newest notification can select a device after generic cold restoration', async () => {
+  const f = fixture();
+  const restored = deferred();
+  const ability = f.loadAbility({ hydrate: async () => {}, hasRelayCookie: () => true, getRelayAccountId: () => 'account-a' });
+  f.provider.getRememberedRelayTarget = () => ({ deviceId: 'remembered' });
+  f.provider.resolveRelayDeviceId = device => device;
+  f.provider.switchToLiveRelay = async () => { await restored.promise; f.focus.activeDeviceId = 'remembered'; };
+  const selected = [];
+  f.provider.getLiveDataSource().selectTarget = async (device, host) => {
+    selected.push([device, host]);
+    f.focus.activeDeviceId = device;
+  };
+  f.api.getSession = async (id, host) => summary(id, host, 'turn', 'question', 2);
+  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'old', '', '', 'wrong-account', 'old-device')));
+  const restoring = ability.restoreRemoteSession(ability._abilityPrefs);
+  await nextTick();
+  ability.onNewWant(await notificationWant(f, noticeRoute(f, 'new', 'ssh-new', 'new-ask', 'account-a', 'new-device')));
+  await nextTick();
+  assert.deepEqual(selected, []);
+  restored.resolve();
+  await restoring;
+  assert.deepEqual(selected, [['new-device', '']]);
+  assert.deepEqual(f.reads, [['session', 'new', 'ssh-new']]);
+  assert.equal(f.focus.pendingJumpInteractionId, 'new-ask');
+  assert.equal(f.focus.notificationSessionLoading, false);
+  assert.equal(ability.pendingNotificationRoute, undefined);
+});
+
+test('a notification route survives a device selection that throws', async () => {
+  const f = fixture();
+  const ability = f.loadAbility();
+  ability.remoteSessionRestored = true;
+  f.provider.getLiveDataSource().selectTarget = async () => { throw new Error('offline'); };
+  const route = noticeRoute(f, 'offline-session', '', '', 'account-a', 'offline-device');
+  ability.onNewWant(await notificationWant(f, route));
+  await nextTick();
+  assert.deepEqual(ability.pendingNotificationRoute, route);
+  assert.equal(f.focus.notificationSessionLoading, false);
+  assert.deepEqual(f.reads, []);
+});
+
+test('busy session discovery stops after 20 pages and still reconciles sessions it found', async t => {
+  const f = fixture();
+  t.after(() => f.coordinator.dispose());
+  let pages = 0;
+  f.api.listSessions = async () => {
+    pages++;
+    const items = pages === 20 ? [summary('page-twenty', 'ssh-twenty', 'background', 'approval', 2)] : [];
+    return { items, hasMore: pages < 22, nextPageToken: `page-${pages + 1}`, unavailableHosts: [] };
+  };
+  f.api.listPendingInteractions = async () => [interaction('page-twenty-approval', 'approval', 2)];
+  f.coordinator.start();
+  await nextTick();
+  assert.equal(pages, 20);
+  assert.deepEqual(f.diagnostics, [[20]]);
+  assert.ok(f.reads.some(([kind, id, host]) => kind === 'pending' && id === 'page-twenty' && host === 'ssh-twenty'));
+  assert.equal(f.notificationsFor('page-twenty').length, 1);
+});
+
+test('background completions update stable IDs and summarize burst overflow without merging interactions', async t => {
+  const f = fixture();
+  t.after(() => f.coordinator.dispose());
+  f.prefs.liveViewEnabled = false;
+  f.focus.appInForeground = false;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.coordinator.start();
+  await nextTick();
+  let order = 0;
+  const finish = (id, hostId = '') => {
+    f.emit(sessionFrame(id, hostId, 'turn', 'none', ++order));
+    f.emit(sessionFrame(id, hostId, 'idle', 'none', ++order));
+  };
+  finish('one');
+  finish('two');
+  finish('three');
+  await nextTick();
+  const delayedSummary = deferred();
+  f.api.getWantAgent = async info => {
+    if (info.wants[0].parameters.sessionId === 'four') await delayedSummary.promise;
+    return info;
+  };
+  finish('one');
+  finish('four', 'ssh-four');
+  finish('five', 'ssh-five');
+  f.emit(sessionFrame('waiting', '', 'turn', 'none', ++order));
+  f.emit(interactionFrame('waiting', interaction('allow', 'approval', ++order), order));
+  f.emit(interactionFrame('waiting', interaction('answer', 'question', ++order), order));
+  await nextTick();
+  assert.equal(f.notificationsFor('waiting').length, 2);
+  assert.equal(f.notificationsFor('five').length, 0);
+  delayedSummary.resolve();
+  await nextTick();
+  finish('four', 'ssh-four');
+  await nextTick();
+
+  const session = publication => publication.wantAgent.wants[0].parameters.sessionId;
+  const individual = f.completions();
+  assert.deepEqual(individual.map(session), ['one', 'two', 'three', 'one']);
+  assert.equal(individual[0].id, individual[3].id);
+  assert.equal(new Set(individual.map(notice => notice.id)).size, 3);
+  const summaries = f.publications.filter(notice => /^另有 \d+ 个会话已完成$/.test(notice.content.normal.title));
+  assert.deepEqual(summaries.map(notice => [notice.content.normal.title, session(notice)]),
+    [['另有 1 个会话已完成', 'four'], ['另有 2 个会话已完成', 'five'], ['另有 2 个会话已完成', 'four']]);
+  assert.equal(new Set(summaries.map(notice => notice.id)).size, 1);
+  assert.equal(new Set(summaries.map(notice => notice.wantAgent.requestCode)).size, 3);
+  assert.equal(summaries.at(-1).wantAgent.wants[0].parameters.hostId, 'ssh-four');
+  const interactionNotices = f.notificationsFor('waiting');
+  assert.deepEqual(interactionNotices.map(notice => notice.content.normal.title).sort(), ['会话有新提问', '会话请求审批']);
+  assert.ok(interactionNotices.some(notice => notice.actionButtons?.length === 2));
+
+  now += 10_000;
+  finish('one');
+  await nextTick();
+  const renewed = f.completions().at(-1);
+  assert.equal(session(renewed), 'one');
+  assert.notEqual(renewed.id, individual[0].id);
 });

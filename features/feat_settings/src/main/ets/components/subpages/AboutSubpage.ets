@@ -264,6 +264,7 @@ export struct AboutSubpage {
           .height(56)
           .borderRadius(14)
           .objectFit(ImageFit.Cover)
+          .border({ width: 0.5, color: this.palette().borderHairline })
           .onError(() => {
             this.appIconDrawable = undefined;
           })
@@ -412,7 +413,7 @@ export struct AboutSubpage {
         .alignItems(HorizontalAlign.Start)
 
         SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(scaleChromeFontSize(14, this.prefs.appFontScale))
+          .fontSize(16)
           .fontColor([this.palette().textTertiary])
           .flexShrink(0)
       }
