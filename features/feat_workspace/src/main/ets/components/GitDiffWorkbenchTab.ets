@@ -314,7 +314,15 @@ export struct GitDiffWorkbenchTab {
     this.diffLoading = false;
   }
 
-  @Monitor('focus.activeWorkspaceTab')
+  @Monitor('focus.activeWorkspaceTab', 'refreshSeq')
+  onTabOrRefreshChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('refreshSeq')) {
+      this.onRefreshRequested();
+      return;
+    }
+    this.onTabChanged();
+  }
+
   onTabChanged(): void {
     if (this.focus.activeWorkspaceTab === 'diff' && this.overview.changedFiles.length === 0 &&
       this.overview.turnChanges.length === 0 && !this.loading && this.accessNotice.length === 0 &&
@@ -323,7 +331,6 @@ export struct GitDiffWorkbenchTab {
     }
   }
 
-  @Monitor('refreshSeq')
   onRefreshRequested(): void {
     if (this.focus.activeWorkspaceTab !== 'diff') {
       return;

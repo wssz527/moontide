@@ -2,6 +2,7 @@ import {
   AgentCollapsePolicy,
   BuiltinCapabilityState,
   CapabilityAvailability,
+  DataSourceMode,
   DeviceOnlineStatus,
   DevicePlatform,
   FocusColorModePreference,
@@ -18,6 +19,13 @@ import {
   ThinkingEffort
 } from '@kimi/core_network';
 import { AppFontScale, RunningSendBehavior } from '@kimi/core_storage';
+
+export {
+  permissionModeLabel,
+  relayRegionHost,
+  relayRegionLabel,
+  thinkingEffortLabel
+} from '@kimi/core_network';
 
 export type SettingsSubpageId =
   | 'account'
@@ -254,22 +262,32 @@ export function collapsePolicyLabel(policy: AgentCollapsePolicy): string {
   return '自动';
 }
 
-export function permissionModeLabel(mode: PermissionMode): string {
-  if (mode === 'yolo') {
-    return '必要时询问';
+export function dataSourceModeLabel(mode: DataSourceMode | string): string {
+  if (mode === 'live_relay') {
+    return '公网中转';
   }
-  if (mode === 'auto') {
-    return '完全自动';
+  if (mode === 'live_local') {
+    return '局域网直连';
   }
-  return '始终询问';
+  return '示例演示';
 }
 
-export function relayRegionHost(region: RelayRegion): string {
-  return region === 'global' ? 'code-rc.kimi.ai' : 'code-rc.kimi.com';
-}
-
-export function relayRegionLabel(region: RelayRegion): string {
-  return region === 'global' ? '海外' : '国内';
+export function nextSshHostId(raw: string, existingIds: string[]): string {
+  let base: string = '';
+  const source: string = raw.trim().toLowerCase();
+  for (let i: number = 0; i < source.length; i++) {
+    const code: number = source.charCodeAt(i);
+    const valid: boolean = (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 45 || code === 95;
+    base += valid ? source.charAt(i) : '-';
+  }
+  base = base.length > 0 ? base : 'host';
+  let candidate: string = `ssh-${base}`;
+  let suffix: number = 2;
+  while (existingIds.indexOf(candidate) >= 0) {
+    candidate = `ssh-${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
 }
 
 export function formatContextSize(size: number): string {
@@ -544,23 +562,4 @@ export function parseThinkingEffortChoice(raw: string): ThinkingEffortChoice | u
     return normalized as ThinkingEffortChoice;
   }
   return undefined;
-}
-
-export function thinkingEffortLabel(choice: ThinkingEffortChoice): string {
-  switch (choice) {
-    case 'off':
-      return '关';
-    case 'on':
-      return '开启';
-    case 'low':
-      return '低';
-    case 'medium':
-      return '中';
-    case 'high':
-      return '高';
-    case 'xhigh':
-      return '超高';
-    case 'max':
-      return '最大';
-  }
 }

@@ -438,14 +438,12 @@ test('filterSideChatVisibleTurns removes history through the last boundary and p
   assert.equal(mixedTurn.items.length, 3);
   assert.equal(mixedTurn.items[0].systemKind, 'fork_boundary');
 
-  // Mock startSideChatBtw seeds fork_boundary; listSideChatVisibleTurns starts empty while listAgentTurns keeps raw turns
+  // Mock startSideChatBtw seeds a fork boundary in the raw history
   const mock = new MockRemoteDataSource();
   const btw = await mock.startSideChatBtw(DEMO_SESSION_ID);
-  const initialVisible = await mock.listSideChatVisibleTurns(DEMO_SESSION_ID, btw.agentId);
-  assert.deepEqual(initialVisible.turns, []);
-  assert.equal(initialVisible.hasMore, false);
-
   const rawBtwTurns = await mock.listAgentTurns(DEMO_SESSION_ID, btw.agentId);
+  assert.deepEqual(filterSideChatVisibleTurns(rawBtwTurns.turns), []);
+  assert.equal(rawBtwTurns.hasMore, false);
   assert.equal(rawBtwTurns.turns.length, 1);
   assert.equal(rawBtwTurns.turns[0].items.length, 1);
   assert.equal(rawBtwTurns.turns[0].items[0].type, 'system');
@@ -456,9 +454,9 @@ test('filterSideChatVisibleTurns removes history through the last boundary and p
     agentId: btw.agentId,
     content: [{ type: 'text', text: '总结当前改动' }]
   });
-  const afterAskVisible = await mock.listSideChatVisibleTurns(DEMO_SESSION_ID, btw.agentId);
-  assert.equal(afterAskVisible.turns.length, 1);
-  assert.deepEqual(afterAskVisible.turns[0].items.map((item) => item.type), ['user_message', 'assistant_message']);
+  const afterAskVisible = filterSideChatVisibleTurns((await mock.listAgentTurns(DEMO_SESSION_ID, btw.agentId)).turns);
+  assert.equal(afterAskVisible.length, 1);
+  assert.deepEqual(afterAskVisible[0].items.map((item) => item.type), ['user_message', 'assistant_message']);
 
   // Main session (including forked session with fork_boundary) and subagent turns are never filtered by listAgentTurns
   const forked = await mock.forkSession(DEMO_SESSION_ID, { title: '分叉测试' });
@@ -628,7 +626,7 @@ test('Per-host realtime channel readiness includes diagnostic reason and Workspa
   assert.equal(pagedViaHub.items.length, 2);
   assert.equal(pagedViaHub.hasMore, true);
   const btwViaHub = await hub.startSideChatBtw(DEMO_SESSION_ID);
-  assert.deepEqual((await hub.listSideChatVisibleTurns(DEMO_SESSION_ID, btwViaHub.agentId)).turns, []);
+  assert.deepEqual(filterSideChatVisibleTurns((await hub.listAgentTurns(DEMO_SESSION_ID, btwViaHub.agentId)).turns), []);
   assert.equal((await hub.getSessionTasksSnapshot(DEMO_SESSION_ID)).state, 'ready');
 
   mock.suspendDemo();

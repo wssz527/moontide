@@ -31,6 +31,7 @@ import {
   TurnOutcome,
   TurnStatus,
   UserMessageOrigin,
+  UserMessageOriginKind,
   UserMessagePlacement,
   unwrapInjectedChatPrompt
 } from '@kimi/core_network';
@@ -51,8 +52,6 @@ import {
   ToolAgentCallDetail,
   ToolSkillCallDetail,
   ToolTodoEntry,
-  isDiffToolName as isDiffTool,
-  isFileToolName as isFileTool,
   isNotifyUserTool,
   presentChatTool
 } from './ChatToolPresentation';
@@ -67,16 +66,6 @@ export type ChatRowKind =
   | 'notification'
   | 'system'
   | 'error';
-
-// Tool-name predicates live in `ChatToolPresentation` next to the payload readers; this module
-// re-exports them so row-level callers (and the HAR barrel) keep a single model entry point.
-export function isDiffToolName(name: string): boolean {
-  return isDiffTool(name);
-}
-
-export function isFileToolName(name: string): boolean {
-  return isFileTool(name);
-}
 
 export type NoticeSeverity = 'info' | 'warning' | 'error';
 
@@ -271,6 +260,7 @@ export class ChatRowModel {
 
   // Protocol value is 'opener' | 'steer'; a queued prompt that is later delivered becomes 'opener'.
   @Trace placement: UserMessagePlacement = 'opener';
+  @Trace originKind: UserMessageOriginKind = 'user';
   @Trace originLabel: string = '';
   @Trace skillNames: string[] = [];
   @Trace fileMentions: string[] = [];
@@ -379,6 +369,20 @@ export class ChatRowModel {
 
   get hasToolSummary(): boolean {
     return this.toolSummary.length > 0;
+  }
+
+  get hasUserMessageBody(): boolean {
+    return this.displayText.length > 0 ||
+      this.quoteCount > 0 ||
+      this.contextImages.length > 0 ||
+      this.attachmentNames.length > 0 ||
+      this.fileMentions.length > 0 ||
+      this.sessionMentions.length > 0 ||
+      this.skillNames.length > 0;
+  }
+
+  get isGoalContinuationMarker(): boolean {
+    return this.kind === 'user_message' && this.originKind === 'goal' && !this.hasUserMessageBody;
   }
 
   get fileTransitionId(): string {
@@ -521,6 +525,7 @@ export class ChatRowModel {
     } else if (injected?.kind === 'skill') {
       origin = { kind: 'skill', name: injected.skillName || undefined, args: injected.args || undefined };
     }
+    this.originKind = origin?.kind ?? 'user';
     this.originLabel = this.resolveOriginLabel(origin);
     if (this.text !== previousText) {
       this.textRevision += 1;
@@ -648,22 +653,43 @@ export class ChatRowModel {
     const presentation: ChatToolPresentation = presentChatTool(this.toolName, this.toolInput, this.inputRawJson,
       this.displayRawJson, this.status === 'ended' && this.outcome === 'completed');
     if (this.kind === 'tool_call' || this.kind === 'progress') {
-      this.kind = isNotifyUserTool(this.toolName) ? 'progress' : 'tool_call';
+      const nextKind: ChatRowKind = isNotifyUserTool(this.toolName) ? 'progress' : 'tool_call';
+      if (this.kind !== nextKind) {
+        this.kind = nextKind;
+      }
     }
     if (this.progressTitle !== presentation.title || this.progressMessage !== presentation.message) {
       this.progressTitle = presentation.title;
       this.progressMessage = presentation.message;
       this.progressRevision += 1;
     }
-    this.toolSummary = presentation.summary;
-    this.filePath = presentation.path;
-    this.additions = presentation.additions;
-    this.deletions = presentation.deletions;
-    this.hasFileCard = presentation.hasFileCard;
-    this.hasDiff = presentation.hasDiff;
-    this.todoItems = presentation.todoItems;
-    this.agentCall = presentation.agentCall;
-    this.skillCall = presentation.skillCall;
+    if (this.toolSummary !== presentation.summary) {
+      this.toolSummary = presentation.summary;
+    }
+    if (this.filePath !== presentation.path) {
+      this.filePath = presentation.path;
+    }
+    if (this.additions !== presentation.additions) {
+      this.additions = presentation.additions;
+    }
+    if (this.deletions !== presentation.deletions) {
+      this.deletions = presentation.deletions;
+    }
+    if (this.hasFileCard !== presentation.hasFileCard) {
+      this.hasFileCard = presentation.hasFileCard;
+    }
+    if (this.hasDiff !== presentation.hasDiff) {
+      this.hasDiff = presentation.hasDiff;
+    }
+    if (this.todoItems.length > 0 || presentation.todoItems.length > 0) {
+      this.todoItems = presentation.todoItems;
+    }
+    if (this.agentCall !== undefined || presentation.agentCall !== undefined) {
+      this.agentCall = presentation.agentCall;
+    }
+    if (this.skillCall !== undefined || presentation.skillCall !== undefined) {
+      this.skillCall = presentation.skillCall;
+    }
     if (this.kind === 'progress' && (this.progressMessage.indexOf('![') >= 0 || this.contextImages.length > 0)) {
       this.refreshContextImages();
     }
@@ -1078,7 +1104,8 @@ export function buildTurnRows(sessionId: string, turn: ConversationTurnState,
     row.setStreamingTail(!completed && row.isRunning && i === turn.items.length - 1);
     row.turnCompleted = completed;
     row.forkTurnNumber = engineTurnNumber;
-    row.canForkFromTurn = completed && engineTurnNumber >= 0 && row.kind === 'user_message';
+    row.canForkFromTurn = completed && engineTurnNumber >= 0 && row.kind === 'user_message' &&
+      !row.isGoalContinuationMarker;
     row.isTailAssistant = false;
     row.roundCopyText = '';
     rows.push(row);
@@ -1196,6 +1223,298 @@ export function buildRows(sessionId: string, turns: ConversationTurnState[],
   }
   round.finish();
   return rows;
+}
+
+function isTurnRoundBoundary(turn: ConversationTurnState): boolean {
+  if (turn.kind === 'system') {
+    for (let i = 0; i < turn.items.length; i++) {
+      const sk: string = turn.items[i].systemKind ?? '';
+      if (sk === 'compaction' || sk === 'fork_boundary') {
+        return true;
+      }
+    }
+  }
+  for (let i = 0; i < turn.items.length; i++) {
+    const item: TurnItemState = turn.items[i];
+    if (item.type === 'user_message' && (item.placement ?? 'opener') === 'opener') {
+      const injected: InjectedChatPrompt | undefined = readUnmappedPrompt(item);
+      if (isVisibleUserMessage(item, injected)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function patchTurnInRows(
+  sessionId: string,
+  turns: ConversationTurnState[],
+  mutatedTurnIndex: number,
+  currentRows: ChatRowModel[],
+  rowIndex: Map<string, ChatRowModel>,
+  hostId: string = ''
+): ChatRowModel[] {
+  if (mutatedTurnIndex < 0 || mutatedTurnIndex >= turns.length) {
+    return currentRows;
+  }
+  const targetTurn: ConversationTurnState = turns[mutatedTurnIndex];
+  // Verify local monotonicity around mutatedTurnIndex; fall back to full rebuild if out-of-order.
+  if ((mutatedTurnIndex > 0 && targetTurn.ordinal < turns[mutatedTurnIndex - 1].ordinal) ||
+    (mutatedTurnIndex + 1 < turns.length && turns[mutatedTurnIndex + 1].ordinal < targetTurn.ordinal)) {
+    const full: ChatRowModel[] = buildRows(sessionId, turns, rowIndex, hostId);
+    rowIndex.clear();
+    for (let r = 0; r < full.length; r++) {
+      rowIndex.set(full[r].rowKey, full[r]);
+      for (let c = 0; c < full[r].groupChildren.length; c++) {
+        rowIndex.set(full[r].groupChildren[c].rowKey, full[r].groupChildren[c]);
+      }
+    }
+    return full;
+  }
+
+  // Locate existing rows belonging ONLY to targetTurn.
+  let firstRowIdx: number = -1;
+  let lastRowIdx: number = -1;
+  for (let i = currentRows.length - 1; i >= 0; i--) {
+    if (currentRows[i].turnId === targetTurn.turnId) {
+      if (lastRowIdx < 0) {
+        lastRowIdx = i;
+      }
+      firstRowIdx = i;
+    } else if (firstRowIdx >= 0) {
+      break;
+    }
+  }
+
+  if (firstRowIdx < 0) {
+    if (mutatedTurnIndex === turns.length - 1) {
+      firstRowIdx = currentRows.length;
+      lastRowIdx = currentRows.length - 1;
+    } else {
+      // Find insertion position by scanning backwards for the preceding turn that has rows.
+      let insertAt: number = 0;
+      for (let t = mutatedTurnIndex - 1; t >= 0; t--) {
+        const prevTurnId: string = turns[t].turnId;
+        let foundEnd: number = -1;
+        for (let i = currentRows.length - 1; i >= 0; i--) {
+          if (currentRows[i].turnId === prevTurnId) {
+            foundEnd = i;
+            break;
+          }
+        }
+        if (foundEnd >= 0) {
+          insertAt = foundEnd + 1;
+          break;
+        }
+      }
+      firstRowIdx = insertAt;
+      lastRowIdx = insertAt - 1;
+    }
+  }
+
+  // Snapshot existing rows of targetTurn ONLY so mounted instances keep object identity.
+  const turnPrev: Map<string, ChatRowModel> = new Map<string, ChatRowModel>();
+  for (let i = firstRowIdx; i <= lastRowIdx; i++) {
+    const oldRow: ChatRowModel = currentRows[i];
+    turnPrev.set(oldRow.rowKey, oldRow);
+    rowIndex.delete(oldRow.rowKey);
+    for (let c = 0; c < oldRow.groupChildren.length; c++) {
+      const ch: ChatRowModel = oldRow.groupChildren[c];
+      turnPrev.set(ch.rowKey, ch);
+      rowIndex.delete(ch.rowKey);
+    }
+  }
+
+  const rebuiltTurn: ChatRowModel[] = buildTurnRows(sessionId, targetTurn, turnPrev, hostId);
+  for (let i = 0; i < rebuiltTurn.length; i++) {
+    const row: ChatRowModel = rebuiltTurn[i];
+    rowIndex.set(row.rowKey, row);
+    for (let c = 0; c < row.groupChildren.length; c++) {
+      rowIndex.set(row.groupChildren[c].rowKey, row.groupChildren[c]);
+    }
+  }
+
+  const result: ChatRowModel[] = currentRows.slice(0, firstRowIdx);
+  for (let i = 0; i < rebuiltTurn.length; i++) {
+    result.push(rebuiltTurn[i]);
+  }
+  for (let i = lastRowIdx + 1; i < currentRows.length; i++) {
+    result.push(currentRows[i]);
+  }
+
+  // Recompute ResponseRound footer metadata ONLY for the round(s) touching targetTurn.
+  let roundStart: number = mutatedTurnIndex;
+  while (roundStart > 0 && !isTurnRoundBoundary(turns[roundStart])) {
+    roundStart -= 1;
+  }
+  let roundEnd: number = mutatedTurnIndex;
+  while (roundEnd + 1 < turns.length && !isTurnRoundBoundary(turns[roundEnd + 1])) {
+    roundEnd += 1;
+  }
+
+  // Find row slice covering [roundStart .. roundEnd] in result.
+  const roundTurnById: Map<string, ConversationTurnState> = new Map<string, ConversationTurnState>();
+  for (let t = roundStart; t <= roundEnd; t++) {
+    roundTurnById.set(turns[t].turnId, turns[t]);
+  }
+  let rowStart: number = firstRowIdx;
+  while (rowStart > 0 && roundTurnById.has(result[rowStart - 1].turnId)) {
+    rowStart -= 1;
+  }
+  let rowEnd: number = firstRowIdx + rebuiltTurn.length - 1;
+  while (rowEnd + 1 < result.length && roundTurnById.has(result[rowEnd + 1].turnId)) {
+    rowEnd += 1;
+  }
+
+  let roundCompleted: boolean = true;
+  let roundForkTurn: number = -1;
+  for (let t = roundStart; t <= roundEnd; t++) {
+    const turn: ConversationTurnState = turns[t];
+    const isSysBoundary: boolean = turn.kind === 'system' && isTurnRoundBoundary(turn);
+    if (!isSysBoundary) {
+      roundCompleted = roundCompleted && turn.status === 'ended';
+      roundForkTurn = turn.turnNumber ?? -1;
+    }
+  }
+  let tailAssistant: ChatRowModel | undefined = undefined;
+  const prose: string[] = [];
+  for (let i = rowStart; i <= rowEnd; i++) {
+    const row: ChatRowModel = result[i];
+    if (row.kind === 'assistant_message') {
+      if (row.isTailAssistant) {
+        row.isTailAssistant = false;
+      }
+      if (row.canForkFromTurn) {
+        row.canForkFromTurn = false;
+      }
+      if (row.roundCopyText.length > 0) {
+        row.roundCopyText = '';
+      }
+      const ownerTurn: ConversationTurnState | undefined = roundTurnById.get(row.turnId);
+      if (ownerTurn !== undefined) {
+        row.turnCompleted = ownerTurn.status === 'ended';
+      }
+      if (row.text.trim().length > 0) {
+        tailAssistant = row;
+        prose.push(row.text);
+      }
+    }
+  }
+  if (tailAssistant !== undefined) {
+    tailAssistant.isTailAssistant = true;
+    tailAssistant.turnCompleted = roundCompleted;
+    tailAssistant.forkTurnNumber = roundForkTurn;
+    tailAssistant.canForkFromTurn = roundCompleted && roundForkTurn >= 0;
+    tailAssistant.roundCopyText = prose.join('\n\n');
+  }
+  return result;
+}
+
+export class TransitionOwnerTracker {
+  private fileOwners: Map<string, ChatRowModel> = new Map<string, ChatRowModel>();
+  private diffOwners: Map<string, ChatRowModel> = new Map<string, ChatRowModel>();
+
+  clear(): void {
+    this.fileOwners.clear();
+    this.diffOwners.clear();
+  }
+
+  rebuild(rows: ChatRowModel[]): void {
+    this.fileOwners.clear();
+    this.diffOwners.clear();
+    for (let i = 0; i < rows.length; i++) {
+      const row: ChatRowModel = rows[i];
+      this.visitForRebuild(row);
+      for (let c = 0; c < row.groupChildren.length; c++) {
+        this.visitForRebuild(row.groupChildren[c]);
+      }
+    }
+  }
+
+  private visitForRebuild(row: ChatRowModel): void {
+    if (row.hasFileCard) {
+      const prev: ChatRowModel | undefined = this.fileOwners.get(row.filePath);
+      if (prev !== undefined && prev !== row) {
+        prev.ownsFileTransition = false;
+      }
+      this.fileOwners.set(row.filePath, row);
+      row.ownsFileTransition = true;
+    } else if (row.ownsFileTransition) {
+      row.ownsFileTransition = false;
+    }
+    if (row.hasDiff) {
+      const prevDiff: ChatRowModel | undefined = this.diffOwners.get(row.filePath);
+      if (prevDiff !== undefined && prevDiff !== row) {
+        prevDiff.ownsDiffTransition = false;
+      }
+      this.diffOwners.set(row.filePath, row);
+      row.ownsDiffTransition = true;
+    } else if (row.ownsDiffTransition) {
+      row.ownsDiffTransition = false;
+    }
+  }
+
+  updateRow(
+    row: ChatRowModel,
+    prevFilePath: string,
+    prevHasFile: boolean,
+    prevHasDiff: boolean,
+    allRows?: ChatRowModel[]
+  ): void {
+    const fileChanged: boolean = row.filePath !== prevFilePath || row.hasFileCard !== prevHasFile;
+    const diffChanged: boolean = row.filePath !== prevFilePath || row.hasDiff !== prevHasDiff;
+    if (!fileChanged && !diffChanged) {
+      return;
+    }
+    let needsFullRebuild: boolean = false;
+    if (fileChanged) {
+      if (prevHasFile && this.fileOwners.get(prevFilePath) === row && (!row.hasFileCard || row.filePath !== prevFilePath)) {
+        row.ownsFileTransition = false;
+        this.fileOwners.delete(prevFilePath);
+        needsFullRebuild = true;
+      }
+      if (row.hasFileCard) {
+        const cur: ChatRowModel | undefined = this.fileOwners.get(row.filePath);
+        if (cur !== undefined && cur !== row) {
+          if (allRows !== undefined) {
+            needsFullRebuild = true;
+          } else {
+            cur.ownsFileTransition = false;
+            this.fileOwners.set(row.filePath, row);
+            row.ownsFileTransition = true;
+          }
+        } else {
+          this.fileOwners.set(row.filePath, row);
+          row.ownsFileTransition = true;
+        }
+      }
+    }
+    if (diffChanged) {
+      if (prevHasDiff && this.diffOwners.get(prevFilePath) === row && (!row.hasDiff || row.filePath !== prevFilePath)) {
+        row.ownsDiffTransition = false;
+        this.diffOwners.delete(prevFilePath);
+        needsFullRebuild = true;
+      }
+      if (row.hasDiff) {
+        const curDiff: ChatRowModel | undefined = this.diffOwners.get(row.filePath);
+        if (curDiff !== undefined && curDiff !== row) {
+          if (allRows !== undefined) {
+            needsFullRebuild = true;
+          } else {
+            curDiff.ownsDiffTransition = false;
+            this.diffOwners.set(row.filePath, row);
+            row.ownsDiffTransition = true;
+          }
+        } else {
+          this.diffOwners.set(row.filePath, row);
+          row.ownsDiffTransition = true;
+        }
+      }
+    }
+    if (needsFullRebuild && allRows !== undefined) {
+      this.rebuild(allRows);
+    }
+  }
 }
 
 function flattenRowImageGroups(rows: ChatRowModel[]): ChatContextImageItem[][] {

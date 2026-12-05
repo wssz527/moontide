@@ -1,7 +1,6 @@
 import {
   getKimiPalette,
   KimiColorPalette,
-  KimiRadiusScale,
   KimiSpacing,
   KimiTypography,
   scaleFontSize,
@@ -27,22 +26,21 @@ import {
   WorkspaceFocusStore
 } from '@kimi/core_network';
 import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
-import { SettingsSubpageId } from '../../models/SettingsUiTypes';
+import { nextSshHostId, SettingsSubpageId } from '../../models/SettingsUiTypes';
 import { setPendingSshHostDraft } from '../../models/SettingsSubpageSessionCache';
 import {
   SettingsGroupedCard,
   SettingsKeyValueRow,
   SettingsNavItemRow,
   SettingsRowDivider,
+  SettingsScrollPage,
   SettingsSwitchItemRow
 } from '../common/SettingsNativeRows';
-import { SettingsSkeletonRows, SettingsStateNotice } from '../common/SettingsLoadStates';
-import {
-  AsyncSlot,
-  SettingsLoadState,
-  SettingsReloadCoalescer,
-  SETTINGS_RELOAD_MERGE_WINDOW_MS
-} from '../../models/SettingsLoadSupport';
+import { SettingsStateNotice } from '../common/SettingsLoadStates';
+import { AsyncSlot } from '../../models/SettingsLoadSupport';
+import { fillAsyncSlot, SettingsPageState } from '../common/SettingsSubpageLifecycle';
+import { SettingsNoticeBanner } from '../common/SettingsNoticeBanner';
+import { SettingsAsyncSection } from '../common/SettingsAsyncSection';
 import {
   SshAliasRow,
   SshAliasRowItem,
@@ -66,27 +64,34 @@ export struct DevicesSshSubpage {
 
   @Local private sshHosts: SshHostItem[] = [];
   @Local private hostRows: SshHostRow[] = [];
-  @Local private hostState: SettingsLoadState = 'loading';
-  @Local private sleeping: boolean = false;
-  @Local private busyKey: string = '';
-  @Local private noticeText: string = '';
+  @Local private waking: boolean = false;
 
   @Local private aliasImportOpen: boolean = false;
   @Local private localConfigPath: string = '';
   @Local private localAliases: SshConfigAlias[] = [];
   @Local private aliasRows: SshAliasRow[] = [];
 
-  private loadToken: number = 0;
-  private disposed: boolean = false;
-  private reload: SettingsReloadCoalescer = new SettingsReloadCoalescer(
-    SETTINGS_RELOAD_MERGE_WINDOW_MS,
-    (): void => {
-      void this.loadAll();
-    }
-  );
+  @Local private page: SettingsPageState = new SettingsPageState((_silent: boolean): void => {
+    void this.loadAll();
+  });
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
+  }
+
+  @Computed
+  get sleeping(): boolean {
+    return this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING && !this.waking;
+  }
+
+  @Computed
+  get currentDeviceSummary(): string {
+    const name: string = this.focus.activeDeviceName.length > 0
+      ? this.focus.activeDeviceName
+      : (this.focus.activeDataSourceMode === 'live_local' ? '本机直连服务' : '未选择电脑');
+    const state: string = this.focus.connectionHealth === ConnectionHealthState.ONLINE ? '在线' : '待探活';
+    return `${name} · ${state}`;
   }
 
   private ds(): IRemoteDataSource {
@@ -94,56 +99,33 @@ export struct DevicesSshSubpage {
   }
 
   aboutToAppear(): void {
-    this.disposed = false;
-    void this.loadAll();
+    this.page.appear();
   }
 
   aboutToDisappear(): void {
-    this.disposed = true;
-    this.loadToken += 1;
-    this.reload.cancel();
+    this.page.disappear();
   }
 
   @Monitor('focus.connectionHealth', 'focus.activeDeviceId', 'focus.activeHostId', 'focus.activeRelayRegion',
     'focus.lastScenarioEventSeq', 'focus.lastHostMutationSeq', 'focus.activeDataSourceMode', 'focus.activeLocalOrigin')
   onContextChanged(): void {
-    this.sleeping = this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING;
+    this.waking = false;
     this.aliasImportOpen = false;
-    this.loadToken += 1;
-    this.reload.schedule();
-  }
-
-  private beginLocalWrite(): void {
-    this.loadToken += 1;
-    this.reload.cancel();
+    this.page.scheduleReload();
   }
 
   private async loadAll(): Promise<void> {
-    this.loadToken += 1;
-    const token: number = this.loadToken;
-    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource();
+    const source: RemoteSourceSnapshot = this.page.refreshSource();
+    const token: number = this.page.beginLoad(true, false);
     const ds: IRemoteDataSource = source.source;
-    this.sleeping = this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING;
     const tunnelSlot: AsyncSlot<RemoteControlTunnelStatus> = new AsyncSlot<RemoteControlTunnelStatus>();
     const hostsSlot: AsyncSlot<SshHostItem[]> = new AsyncSlot<SshHostItem[]>();
 
     await Promise.allSettled([
-      ds.getRemoteControlStatus()
-        .then((value: RemoteControlTunnelStatus): void => {
-          tunnelSlot.value = value;
-        })
-        .catch((): void => {
-          tunnelSlot.failed = true;
-        }),
-      ds.listSshHosts()
-        .then((value: SshHostItem[]): void => {
-          hostsSlot.value = value;
-        })
-        .catch((): void => {
-          hostsSlot.failed = true;
-        })
+      fillAsyncSlot(ds.getRemoteControlStatus(), tunnelSlot),
+      fillAsyncSlot(ds.listSshHosts(), hostsSlot)
     ]);
-    if (this.disposed || token !== this.loadToken || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
+    if (!this.page.isTokenCurrent(source, token)) {
       return;
     }
 
@@ -157,12 +139,12 @@ export struct DevicesSshSubpage {
     if (hostsSlot.value !== undefined) {
       this.sshHosts = hostsSlot.value.slice();
       this.syncHostRows();
-      this.hostState = this.sshHosts.length > 0 ? 'ready' : 'empty';
+      this.page.loadState = this.sshHosts.length > 0 ? 'ready' : 'empty';
       if (this.aliasImportOpen) {
         this.syncAliasRows();
       }
     } else if (hostsSlot.failed && this.hostRows.length === 0) {
-      this.hostState = 'failed';
+      this.page.loadState = 'failed';
     }
   }
 
@@ -201,30 +183,48 @@ export struct DevicesSshSubpage {
     this.aliasRows = next;
   }
 
-  private async toggleTunnel(enabled: boolean): Promise<void> {
-    if (this.busyKey.length > 0 || !this.tunnelReady || enabled === this.tunnelEnabled) {
+  private async runHostAction(
+    busyKey: string,
+    work: () => Promise<void>,
+    onError: (err: Error | RemoteApiError) => void,
+    localWrite: boolean = false
+  ): Promise<void> {
+    if (this.page.isBusy) {
       return;
     }
-    this.beginLocalWrite();
-    const previous: boolean = this.tunnelEnabled;
-    this.tunnelEnabled = enabled;
-    this.busyKey = 'tunnel';
+    if (localWrite) {
+      this.page.beginLocalWrite();
+    }
+    this.page.busyKey = busyKey;
     try {
-      const status: RemoteControlTunnelStatus = await this.ds().setRemoteControlEnabled(enabled);
-      if (!this.disposed) {
-        this.tunnelEnabled = status.enabled;
-        this.noticeText = status.enabled ? '远程控制通道已开启' : '远程控制通道已关闭';
-      }
-    } catch (_err) {
-      if (!this.disposed) {
-        this.tunnelEnabled = previous;
-        this.noticeText = '远程控制通道状态修改失败';
+      await work();
+    } catch (err) {
+      if (!this.page.isDisposed) {
+        onError(err instanceof Error ? err : new Error(''));
       }
     } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
+      if (!this.page.isDisposed) {
+        this.page.busyKey = '';
       }
     }
+  }
+
+  private async toggleTunnel(enabled: boolean): Promise<void> {
+    if (!this.tunnelReady || enabled === this.tunnelEnabled) {
+      return;
+    }
+    const previous: boolean = this.tunnelEnabled;
+    await this.runHostAction('tunnel', async (): Promise<void> => {
+      this.tunnelEnabled = enabled;
+      const status: RemoteControlTunnelStatus = await this.ds().setRemoteControlEnabled(enabled);
+      if (!this.page.isDisposed) {
+        this.tunnelEnabled = status.enabled;
+        this.page.setNotice(status.enabled ? '远程控制通道已开启' : '远程控制通道已关闭');
+      }
+    }, (): void => {
+      this.tunnelEnabled = previous;
+      this.page.setNotice('远程控制通道状态修改失败');
+    }, true);
   }
 
   private async wakeUpHost(): Promise<void> {
@@ -239,16 +239,8 @@ export struct DevicesSshSubpage {
       } catch (_err) {
       }
     }
-    this.sleeping = false;
+    this.waking = true;
     await this.loadAll();
-  }
-
-  private currentDeviceSummary(): string {
-    const name: string = this.focus.activeDeviceName.length > 0
-      ? this.focus.activeDeviceName
-      : (this.focus.activeDataSourceMode === 'live_local' ? '本机直连服务' : '未选择电脑');
-    const state: string = this.focus.connectionHealth === ConnectionHealthState.ONLINE ? '在线' : '待探活';
-    return `${name} · ${state}`;
   }
 
   private openDeviceDetail(): void {
@@ -285,111 +277,61 @@ export struct DevicesSshSubpage {
   }
 
   private async testHost(row: SshHostRow): Promise<void> {
-    if (this.busyKey.length > 0) {
-      return;
-    }
     const host: SshHostItem = row.host;
-    this.busyKey = `test:${host.id}`;
-    try {
+    await this.runHostAction(`test:${host.id}`, async (): Promise<void> => {
       const result: SshHostTestResult = await this.ds().testSshHost(this.requestOf(host));
-      if (this.disposed) {
+      if (this.page.isDisposed) {
         return;
       }
       host.status = result.connected ? 'ready' : 'disconnected';
       row.apply(host);
-      this.noticeText = result.connected ? `${row.name} 连通正常` : `${row.name} 连接失败`;
-    } catch (_err) {
-      if (!this.disposed) {
-        host.status = 'disconnected';
-        row.apply(host);
-        this.noticeText = `${row.name} 测试异常`;
-      }
-    } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
-      }
-    }
+      this.page.setNotice(result.connected ? `${row.name} 连通正常` : `${row.name} 连接失败`);
+    }, (): void => {
+      host.status = 'disconnected';
+      row.apply(host);
+      this.page.setNotice(`${row.name} 测试异常`);
+    });
   }
 
   private async connectHost(row: SshHostRow): Promise<void> {
-    if (this.busyKey.length > 0) {
-      return;
-    }
     const host: SshHostItem = row.host;
-    this.busyKey = `connect:${host.id}`;
-    try {
+    await this.runHostAction(`connect:${host.id}`, async (): Promise<void> => {
       const updated: SshHostItem = await this.ds().connectSshHost(host.id);
-      if (this.disposed) {
+      if (this.page.isDisposed) {
         return;
       }
       host.status = updated.status;
       host.remoteVersion = updated.remoteVersion;
       row.apply(host);
-      this.noticeText = `已连接 ${row.name}`;
-    } catch (_err) {
-      if (!this.disposed) {
-        this.noticeText = `${row.name} 连接失败`;
-      }
-    } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
-      }
-    }
+      this.page.setNotice(`已连接 ${row.name}`);
+    }, (): void => {
+      this.page.setNotice(`${row.name} 连接失败`);
+    });
   }
 
   private async copyProvidersToHost(row: SshHostRow): Promise<void> {
-    if (this.busyKey.length > 0) {
-      return;
-    }
-    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource();
+    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(undefined, '');
     const host: SshHostItem = row.host;
-    this.busyKey = `sync_providers:${host.id}`;
-    try {
+    await this.runHostAction(`sync_providers:${host.id}`, async (): Promise<void> => {
       const copied: string[] = await source.source.copyProvidersToSshHost(host.id);
-      if (this.disposed || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
+      if (this.page.isDisposed || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
         return;
       }
       this.focus.bumpConfigMutation();
-      if (copied.length > 0) {
-        this.noticeText = `已向 ${row.name} 同步 ${copied.length} 个供应商：${copied.join('、')}`;
-      } else {
-        this.noticeText = `已向 ${row.name} 完成供应商同步，当前无可复制项`;
-      }
-    } catch (err) {
-      if (this.disposed || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
+      this.page.setNotice(copied.length > 0
+        ? `已向 ${row.name} 同步 ${copied.length} 个供应商：${copied.join('、')}`
+        : `已向 ${row.name} 完成供应商同步，当前无可复制项`);
+    }, (err: Error | RemoteApiError): void => {
+      if (!DataSourceProvider.isRemoteSourceCurrent(source, false)) {
         return;
       }
-      const detail: string = err instanceof RemoteApiError && err.message.length > 0
-        ? err.message
-        : (err instanceof Error && err.message.length > 0 ? err.message : '请确认 SSH 主机已连通');
-      this.noticeText = `同步供应商到 ${row.name} 失败：${detail}`;
-    } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
-      }
-    }
-  }
-
-  private nextHostId(raw: string): string {
-    let base: string = '';
-    const source: string = raw.trim().toLowerCase();
-    for (let i = 0; i < source.length; i++) {
-      const code: number = source.charCodeAt(i);
-      const valid: boolean = (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 45 || code === 95;
-      base += valid ? source.charAt(i) : '-';
-    }
-    base = base.length > 0 ? base : 'host';
-    let candidate: string = `ssh-${base}`;
-    let suffix: number = 2;
-    while (this.sshHosts.some((host: SshHostItem): boolean => host.id === candidate)) {
-      candidate = `ssh-${base}-${suffix}`;
-      suffix += 1;
-    }
-    return candidate;
+      const detail: string = err.message.length > 0 ? err.message : '请确认 SSH 主机已连通';
+      this.page.setNotice(`同步供应商到 ${row.name} 失败：${detail}`);
+    });
   }
 
   private confirmDeleteHost(row: SshHostRow): void {
-    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource();
+    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(undefined, '');
     this.getUIContext().showAlertDialog({
       title: '删除 SSH 主机',
       message: `确定要删除 ${row.name} 吗？`,
@@ -397,7 +339,7 @@ export struct DevicesSshSubpage {
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: {
         value: '删除',
-        fontColor: this.palette().dangerRed,
+        fontColor: this.palette.dangerRed,
         action: () => {
           void this.deleteHost(row, source);
         }
@@ -406,39 +348,37 @@ export struct DevicesSshSubpage {
   }
 
   private async deleteHost(row: SshHostRow, source: RemoteSourceSnapshot): Promise<void> {
-    if (this.disposed || this.busyKey.length > 0 || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
+    if (this.page.isDisposed || this.page.isBusy || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
       return;
     }
     const host: SshHostItem = row.host;
-    this.beginLocalWrite();
-    this.busyKey = `delssh:${host.id}`;
     let deleted: boolean = false;
-    try {
+    await this.runHostAction(`delssh:${host.id}`, async (): Promise<void> => {
       deleted = await source.source.deleteSshHost(host.id);
-      if (this.disposed || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
+      if (this.page.isDisposed || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
         return;
       }
       if (!deleted) {
-        this.noticeText = `删除 ${row.name} 失败`;
+        this.page.setNotice(`删除 ${row.name} 失败`);
         return;
       }
       this.sshHosts = this.sshHosts.filter((item: SshHostItem): boolean => item.id !== host.id);
       this.syncHostRows();
-      this.hostState = this.sshHosts.length > 0 ? 'ready' : 'empty';
+      this.page.loadState = this.sshHosts.length > 0 ? 'ready' : 'empty';
       if (this.aliasImportOpen) {
         this.syncAliasRows();
       }
       this.focus.bumpHostMutation();
       if (this.focus.activeHostId === host.id) {
         await source.source.selectTarget(source.deviceId, '');
-        if (this.disposed || this.focus.activeDeviceId !== source.deviceId || this.focus.activeHostId.length > 0) {
+        if (this.page.isDisposed || this.focus.activeDeviceId !== source.deviceId || this.focus.activeHostId.length > 0) {
           return;
         }
         this.focus.bumpSessionMutation();
       }
-      this.noticeText = `已删除 ${row.name}`;
-    } catch (err) {
-      if (this.disposed || !DataSourceProvider.isRemoteSourceCurrent(source, false) ||
+      this.page.setNotice(`已删除 ${row.name}`);
+    }, (err: Error | RemoteApiError): void => {
+      if (!DataSourceProvider.isRemoteSourceCurrent(source, false) ||
         (err instanceof RemoteApiError && err.bizCode === RemoteErrorCode.TARGET_SELECTION_SUPERSEDED)) {
         return;
       }
@@ -446,44 +386,30 @@ export struct DevicesSshSubpage {
         if (this.focus.activeHostId === host.id) {
           this.focus.selectSession('', '', '', '', host.id);
         }
-        this.noticeText = `已删除 ${row.name}，切回本机连接失败，请从侧栏重新切换电脑`;
+        this.page.setNotice(`已删除 ${row.name}，切回本机连接失败，请从侧栏重新切换电脑`);
       } else {
-        this.noticeText = `删除 ${row.name} 失败`;
+        this.page.setNotice(`删除 ${row.name} 失败`);
       }
-    } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
-      }
-    }
+    }, true);
   }
 
   private async openAliasImport(): Promise<void> {
-    if (this.busyKey.length > 0) {
-      return;
-    }
     if (this.aliasImportOpen) {
       this.aliasImportOpen = false;
       return;
     }
-    this.busyKey = 'list_ssh_alias';
-    try {
+    await this.runHostAction('list_ssh_alias', async (): Promise<void> => {
       const response: LocalSshConfigResponse = await this.ds().listLocalSshAliases();
-      if (this.disposed) {
+      if (this.page.isDisposed) {
         return;
       }
       this.localConfigPath = response.configPath;
       this.localAliases = response.hosts.slice();
       this.syncAliasRows();
       this.aliasImportOpen = true;
-    } catch (_err) {
-      if (!this.disposed) {
-        this.noticeText = '读取 ~/.ssh/config 失败';
-      }
-    } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
-      }
-    }
+    }, (): void => {
+      this.page.setNotice('读取 ~/.ssh/config 失败');
+    });
   }
 
   private aliasAlreadyImported(alias: SshConfigAlias): boolean {
@@ -491,35 +417,26 @@ export struct DevicesSshSubpage {
   }
 
   private async importAlias(row: SshAliasRow): Promise<void> {
-    if (this.busyKey.length > 0 || this.aliasAlreadyImported(row.alias)) {
+    if (this.aliasAlreadyImported(row.alias)) {
       return;
     }
-    this.beginLocalWrite();
-    this.busyKey = `import_ssh:${row.key}`;
-    try {
-      const ok: boolean = await this.ds().saveSshHost(this.nextHostId(row.alias.alias), {
+    const existingIds: string[] = this.sshHosts.map((host: SshHostItem): string => host.id);
+    await this.runHostAction(`import_ssh:${row.key}`, async (): Promise<void> => {
+      const ok: boolean = await this.ds().saveSshHost(nextSshHostId(row.alias.alias, existingIds), {
         host: row.alias.alias,
         name: row.alias.alias,
         enabled: true
       });
-      if (this.disposed) {
+      if (this.page.isDisposed || !ok) {
         return;
       }
-      if (ok) {
-        this.noticeText = `已导入 ${row.alias.alias}`;
-        this.focus.bumpHostMutation();
-        await this.loadAll();
-        this.syncAliasRows();
-      }
-    } catch (_err) {
-      if (!this.disposed) {
-        this.noticeText = `导入 ${row.alias.alias} 失败`;
-      }
-    } finally {
-      if (!this.disposed) {
-        this.busyKey = '';
-      }
-    }
+      this.page.setNotice(`已导入 ${row.alias.alias}`);
+      this.focus.bumpHostMutation();
+      await this.loadAll();
+      this.syncAliasRows();
+    }, (): void => {
+      this.page.setNotice(`导入 ${row.alias.alias} 失败`);
+    }, true);
   }
 
   @Builder
@@ -529,7 +446,7 @@ export struct DevicesSshSubpage {
         .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
         .lineHeight(scaleLineHeight(17, this.prefs.appFontScale))
         .fontFamily('HarmonyOS Sans Mono')
-        .fontColor(this.palette().textSecondary)
+        .fontColor(this.palette.textSecondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
@@ -537,14 +454,14 @@ export struct DevicesSshSubpage {
         Text('没有可导入的 Host 条目')
           .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-          .fontColor(this.palette().textTertiary)
+          .fontColor(this.palette.textTertiary)
           .width('100%')
       } else {
         ForEach(this.aliasRows, (row: SshAliasRow) => {
           SshAliasRowItem({
             row: row,
             isDark: this.focus.isDarkTheme(),
-            busy: this.busyKey.length > 0,
+            busy: this.page.isBusy,
             onImport: (target: SshAliasRow): void => {
               void this.importAlias(target);
             }
@@ -557,10 +474,8 @@ export struct DevicesSshSubpage {
   }
 
   build() {
-    Column({ space: 0 }) {
-      Scroll() {
-        Column({ space: KimiSpacing.MD }) {
-          if (this.sleeping) {
+    SettingsScrollPage({ isDark: this.focus.isDarkTheme(), bottomReserveVp: this.bottomReserveVp }) {
+      if (this.sleeping) {
             StatusPlaceholderCard({
               tone: 'sleeping_504',
               title: '电脑已休眠',
@@ -574,16 +489,11 @@ export struct DevicesSshSubpage {
             })
           }
 
-          if (this.noticeText.length > 0) {
-            Text(this.noticeText)
-              .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-              .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-              .fontColor(this.palette().textSecondary)
-              .width('100%')
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-              .borderRadius(KimiRadiusScale.SMALL)
-              .backgroundColor(this.palette().surfaceSubtle)
-          }
+          SettingsNoticeBanner({
+            noticeText: this.page.noticeText,
+            isError: this.page.noticeError,
+            isDark: this.focus.isDarkTheme()
+          })
 
           SettingsGroupedCard({
             groupTitle: '受控电脑',
@@ -592,7 +502,7 @@ export struct DevicesSshSubpage {
           }) {
             SettingsKeyValueRow({
               rowTitle: '当前电脑',
-              rowValue: this.currentDeviceSummary(),
+              rowValue: this.currentDeviceSummary,
               isDark: this.focus.isDarkTheme(),
               valueMaxLines: 1
             })
@@ -611,7 +521,7 @@ export struct DevicesSshSubpage {
               rowTitle: '远程控制通道',
               isOn: this.tunnelEnabled,
               isDark: this.focus.isDarkTheme(),
-              enabledState: this.tunnelReady && this.busyKey.length === 0,
+              enabledState: this.tunnelReady && !this.page.isBusy,
               onToggle: (isOn: boolean): void => {
                 void this.toggleTunnel(isOn);
               }
@@ -621,7 +531,7 @@ export struct DevicesSshSubpage {
               SettingsNavItemRow({
                 rowTitle: '登录 Kimi 云端账号',
                 rowValue: '应用内账号授权登录',
-                titleTone: this.palette().accentLink,
+                titleTone: this.palette.accentLink,
                 isDark: this.focus.isDarkTheme(),
                 onTap: (): void => {
                   this.focus.openAuthLoginSheet();
@@ -643,23 +553,17 @@ export struct DevicesSshSubpage {
             isDark: this.focus.isDarkTheme(),
             isModalMode: this.isModalMode
           }) {
-            if (this.hostState === 'loading') {
-              SettingsSkeletonRows({
-                rowCount: 2,
-                isDark: this.focus.isDarkTheme(),
-                hint: '正在读取 SSH 主机…'
-              })
-            } else if (this.hostState === 'failed') {
-              SettingsStateNotice({
-                state: 'failed',
-                isDark: this.focus.isDarkTheme(),
-                failedTitle: 'SSH 主机列表加载失败',
-                failedHint: '电脑休眠或网络中断时会这样；唤醒电脑后重试。',
-                onRetry: (): void => {
-                  void this.loadAll();
-                }
-              })
-            } else {
+            SettingsAsyncSection({
+              state: this.page.loadState,
+              isDark: this.focus.isDarkTheme(),
+              skeletonRows: 2,
+              loadingHint: '正在读取 SSH 主机…',
+              failedTitle: 'SSH 主机列表加载失败',
+              failedHint: '电脑休眠或网络中断时会这样；唤醒电脑后重试。',
+              onRetry: (): void => {
+                void this.loadAll();
+              }
+            }) {
               if (this.hostRows.length === 0) {
                 SettingsStateNotice({
                   state: 'empty',
@@ -676,8 +580,8 @@ export struct DevicesSshSubpage {
                     SshHostRowItem({
                       row: row,
                       isDark: this.focus.isDarkTheme(),
-                      busy: this.busyKey.length > 0,
-                      syncingProviders: this.busyKey === `sync_providers:${row.key}`,
+                      busy: this.page.isBusy,
+                      syncingProviders: this.page.busyKey === `sync_providers:${row.key}`,
                       onConnect: (target: SshHostRow): void => {
                         void this.connectHost(target);
                       },
@@ -705,7 +609,7 @@ export struct DevicesSshSubpage {
 
               SettingsNavItemRow({
                 rowTitle: '添加 SSH 主机',
-                titleTone: this.palette().accentLink,
+                titleTone: this.palette.accentLink,
                 isDark: this.focus.isDarkTheme(),
                 onTap: (): void => {
                   this.openSshHostEditor(undefined);
@@ -751,23 +655,6 @@ export struct DevicesSshSubpage {
               }
             })
           }
-        }
-        .width('100%')
-        .padding({
-          left: KimiSpacing.MD,
-          right: KimiSpacing.MD,
-          top: KimiSpacing.SM,
-          bottom: this.bottomReserveVp
-        })
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .align(Alignment.Top)
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette().canvasBg)
   }
 }

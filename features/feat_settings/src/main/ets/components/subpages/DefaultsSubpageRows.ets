@@ -15,27 +15,7 @@ import {
   SettingsTone
 } from '../../models/SettingsUiTypes';
 import { SettingsStatusBadge } from '../common/SettingsPrimitives';
-import { SettingsInlineText, SettingsRadioItemRow } from '../common/SettingsNativeRows';
-
-@ObservedV2
-export class SettingsChoiceRow {
-  readonly key: string;
-  readonly value: string;
-  model?: ModelAliasItem;
-  @Trace label: string = '';
-  @Trace meta: string = '';
-  @Trace selected: boolean = false;
-
-  constructor(key: string, value: string, label: string, meta: string, selected: boolean,
-    model?: ModelAliasItem) {
-    this.key = key;
-    this.value = value;
-    this.label = label;
-    this.meta = meta;
-    this.selected = selected;
-    this.model = model;
-  }
-}
+import { SettingsInlineText } from '../common/SettingsNativeRows';
 
 export function resolveModelDisplayName(models: ModelAliasItem[], modelId: string): string {
   const trimmed: string = modelId.trim();
@@ -50,29 +30,6 @@ export function resolveModelDisplayName(models: ModelAliasItem[], modelId: strin
     return display.length > 0 ? display : matched.model;
   }
   return trimmed;
-}
-
-@ComponentV2
-export struct SettingsChoiceRowItem {
-  @Require @Param row: SettingsChoiceRow;
-  @Param isDark: boolean = false;
-  @Param enabledState: boolean = true;
-  @Param onSelect?: (row: SettingsChoiceRow) => void = undefined;
-
-  build() {
-    SettingsRadioItemRow({
-      rowTitle: this.row.label,
-      rowMeta: this.row.meta,
-      selected: this.row.selected,
-      isDark: this.isDark,
-      enabledState: this.enabledState,
-      onSelect: (): void => {
-        if (this.onSelect !== undefined) {
-          this.onSelect(this.row);
-        }
-      }
-    })
-  }
 }
 
 @ObservedV2
@@ -109,7 +66,8 @@ export struct ProviderRowItem {
 
   @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.isDark);
   }
 
@@ -121,13 +79,13 @@ export struct ProviderRowItem {
             .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textPrimary)
+            .fontColor(this.palette.textPrimary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.row.meta)
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().textTertiary)
+            .fontColor(this.palette.textTertiary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -171,6 +129,6 @@ export struct ProviderRowItem {
     .width('100%')
     .padding(12)
     .borderRadius(KimiRadiusScale.MEDIUM)
-    .backgroundColor(this.palette().surfaceSubtle)
+    .backgroundColor(this.palette.surfaceSubtle)
   }
 }

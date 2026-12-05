@@ -5,21 +5,11 @@ import {
 } from '../models/ProtocolEnvelope';
 import {
   BuiltinCapabilityInstallProgress,
-  BuiltinCapabilityItem,
-  BuiltinCapabilityState,
-  BuiltinCapabilityStep,
-  BuiltinCapabilityStepState,
   DeviceOnlineStatus,
   DevicePlatform,
   EngineFeatureState,
   EngineFeatureStatus,
   ExtraUsageWallet,
-  ManagedAuthStatus,
-  ManagedProviderAuth,
-  OAuthFlowStatus,
-  OAuthLoginCancelResult,
-  OAuthLoginFlow,
-  OAuthLogoutResult,
   OAuthPhoneInfo,
   OAuthQuotaData,
   OAuthUsageResult,
@@ -30,7 +20,6 @@ import {
   RemoteControlTunnelStatus,
   RemoteTunnelConflict,
   RemoteTunnelState,
-  ServerAuthSnapshot,
   ServerCapabilities,
   ServerMeta,
   parseProtocolMajorVersion,
@@ -49,17 +38,11 @@ import {
   PendingInteractionKind,
   SearchIndexLifecycle,
   SessionActivity,
-  SessionEnvironmentBinding,
-  SessionEnvironmentInfo,
-  SessionEnvironmentStatus,
-  SessionEnvironmentType,
   SessionGitSummary,
   SessionListResponse,
   SessionPullRequestState,
   SessionPullRequestSummary,
   SessionSummary,
-  SessionWarning,
-  SessionWarningSeverity,
   SessionWorkspaceGroup,
   SshConfigAlias,
   SshHostItem,
@@ -108,6 +91,7 @@ import {
   getRawJsonString,
   getString,
   getStringArray,
+  getTimestamp,
   hasKey,
   JsonList,
   JsonMap,
@@ -128,20 +112,6 @@ function toDeviceStatus(raw: string): DeviceOnlineStatus {
   return 'offline';
 }
 
-function toManagedAuthStatus(raw: string): ManagedAuthStatus {
-  if (raw === 'authenticated' || raw === 'expired' || raw === 'revoked') {
-    return raw;
-  }
-  return 'unauthenticated';
-}
-
-function toOAuthFlowStatus(raw: string): OAuthFlowStatus {
-  if (raw === 'authenticated' || raw === 'denied' || raw === 'expired' || raw === 'cancelled') {
-    return raw;
-  }
-  return 'pending';
-}
-
 function toRemoteTunnelState(raw: string): RemoteTunnelState {
   if (raw === 'starting' || raw === 'on' || raw === 'stopping') {
     return raw;
@@ -154,20 +124,6 @@ function toEngineFeatureState(raw: string): EngineFeatureState {
     return raw;
   }
   return 'Pending';
-}
-
-function toCapabilityState(raw: string): BuiltinCapabilityState {
-  if (raw === 'partial' || raw === 'ready' || raw === 'unsupported') {
-    return raw;
-  }
-  return 'not_installed';
-}
-
-function toCapabilityStepState(raw: string): BuiltinCapabilityStepState {
-  if (raw === 'ok' || raw === 'failed') {
-    return raw;
-  }
-  return 'missing';
 }
 
 export function toGitFileStatus(raw: string): GitFileStatus {
@@ -256,59 +212,6 @@ export function decodeRcDevice(raw: JsonRaw): RcDevice {
     : (device.status === 'offline' ? ConnectionHealthState.HOST_SLEEPING : ConnectionHealthState.DISCONNECTED);
   device.isDemoDevice = false;
   return device;
-}
-
-export function decodeServerAuthSnapshot(raw: JsonRaw): ServerAuthSnapshot {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const managedMap: JsonMap | undefined = getMap(m, 'managed_provider');
-  let managed: ManagedProviderAuth | undefined = undefined;
-  if (managedMap !== undefined) {
-    managed = {
-      name: getString(managedMap, 'name'),
-      status: toManagedAuthStatus(getString(managedMap, 'status'))
-    };
-  }
-  return {
-    modelsReady: getBoolean(m, 'models_ready', false),
-    providersCount: getNumber(m, 'providers_count', 0),
-    managedProvider: managed
-  };
-}
-
-export function decodeOAuthLoginFlow(raw: JsonRaw): OAuthLoginFlow | undefined {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  if (m === undefined) {
-    return undefined;
-  }
-  return {
-    flowId: getString(m, 'flow_id') || getString(m, 'flowId'),
-    provider: getString(m, 'provider', 'managed:kimi-code'),
-    status: toOAuthFlowStatus(getString(m, 'status')),
-    verificationUri: getOptionalString(m, 'verification_uri') ?? getOptionalString(m, 'verificationUri'),
-    verificationUriComplete: getOptionalString(m, 'verification_uri_complete') ?? getOptionalString(m, 'verificationUriComplete'),
-    userCode: getOptionalString(m, 'user_code') ?? getOptionalString(m, 'userCode'),
-    expiresIn: getOptionalNumber(m, 'expires_in') ?? getOptionalNumber(m, 'expiresIn'),
-    interval: getOptionalNumber(m, 'interval'),
-    expiresAt: getOptionalString(m, 'expires_at') ?? getOptionalString(m, 'expiresAt'),
-    resolvedAt: getOptionalString(m, 'resolved_at') ?? getOptionalString(m, 'resolvedAt'),
-    errorMessage: getOptionalString(m, 'error_message') ?? getOptionalString(m, 'errorMessage')
-  };
-}
-
-export function decodeOAuthLoginCancelResult(raw: JsonRaw): OAuthLoginCancelResult {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  return {
-    cancelled: getBoolean(m, 'cancelled', true),
-    status: toOAuthFlowStatus(getString(m, 'status', 'cancelled'))
-  };
-}
-
-export function decodeOAuthLogoutResult(raw: JsonRaw): OAuthLogoutResult {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  return {
-    loggedOut: getBoolean(m, 'logged_out', true),
-    provider: getString(m, 'provider', 'managed:kimi-code')
-  };
 }
 
 function decodeUsageWindowMetric(raw: JsonRaw): UsageWindowMetric | undefined {
@@ -546,34 +449,6 @@ export function decodeCapabilityInstallProgress(raw: JsonRaw): BuiltinCapability
   };
 }
 
-export function decodeBuiltinCapabilityItem(raw: JsonRaw): BuiltinCapabilityItem {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const item: BuiltinCapabilityItem = new BuiltinCapabilityItem();
-  item.id = getString(m, 'id');
-  item.pluginId = getString(m, 'plugin_id') || getString(m, 'pluginId');
-  item.displayName = getString(m, 'display_name') || getString(m, 'displayName') || item.id;
-  item.description = getString(m, 'description');
-  item.supported = getBoolean(m, 'supported', false);
-  item.state = toCapabilityState(getString(m, 'state'));
-  item.version = getString(m, 'version');
-  const rawSteps: JsonList = getList(m, 'steps');
-  const steps: BuiltinCapabilityStep[] = [];
-  for (let i: number = 0; i < rawSteps.length; i++) {
-    const sm: JsonMap | undefined = asJsonMap(rawSteps[i]);
-    if (sm !== undefined) {
-      steps.push({
-        id: getString(sm, 'id'),
-        state: toCapabilityStepState(getString(sm, 'state')),
-        detail: getOptionalString(sm, 'detail'),
-        optional: getOptionalBoolean(sm, 'optional')
-      });
-    }
-  }
-  item.steps = steps;
-  item.install = decodeCapabilityInstallProgress(getMap(m, 'install'));
-  return item;
-}
-
 export function decodeWorkspaceItem(raw: JsonRaw): WorkspaceItem {
   const m: JsonMap | undefined = asJsonMap(raw);
   const item: WorkspaceItem = new WorkspaceItem();
@@ -591,15 +466,6 @@ export function decodeWorkspaceItem(raw: JsonRaw): WorkspaceItem {
   return item;
 }
 
-function decodeSessionTimestamp(map: JsonMap | undefined, key: string): string {
-  const epochMs: number | undefined = getOptionalNumber(map, key);
-  if (epochMs === undefined) {
-    return getString(map, key);
-  }
-  const date: Date = new Date(epochMs);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
-}
-
 export function decodeSessionSummary(raw: JsonRaw): SessionSummary {
   const m: JsonMap | undefined = asJsonMap(raw);
   const s: SessionSummary = new SessionSummary();
@@ -615,8 +481,8 @@ export function decodeSessionSummary(raw: JsonRaw): SessionSummary {
   s.workspaceId = getString(m, 'workspace_id') || getString(workspace, 'id');
   s.cwd = getString(m, 'cwd') || getString(workspace, 'cwd') || getString(metadata, 'cwd') || getString(meta, 'cwd');
   s.title = getString(m, 'title') || getString(meta, 'title');
-  s.createdAt = decodeSessionTimestamp(m, 'created_at') || decodeSessionTimestamp(meta, 'created_at');
-  s.updatedAt = decodeSessionTimestamp(m, 'updated_at') || decodeSessionTimestamp(meta, 'updated_at');
+  s.createdAt = getTimestamp(m, 'created_at') || getTimestamp(meta, 'created_at');
+  s.updatedAt = getTimestamp(m, 'updated_at') || getTimestamp(meta, 'updated_at');
   const legacyTurn: boolean = mainTurnActive ||
     (!hasMainTurn && busy) ||
     activityStatus === 'running' ||
@@ -630,7 +496,13 @@ export function decodeSessionSummary(raw: JsonRaw): SessionSummary {
     hasMainTurn || hasBusy || legacyTurn;
   const pending: string = getString(m, 'pending_interaction', activityStatus);
   s.pendingInteraction = toPendingInteraction(pending);
-  s.pendingInteractionReported = pending === 'none' || pending === 'approval' || pending === 'question';
+  const completeSnapshot: boolean = !hasKey(m, 'pending_interaction') &&
+    (activity === 'idle' || activity === 'turn' || activity === 'background') &&
+    (getOptionalString(m, 'id')?.length ?? 0) > 0 &&
+    (getOptionalString(m, 'workspace_id')?.length ?? 0) > 0 &&
+    getOptionalString(m, 'cwd') !== undefined && getOptionalString(m, 'title') !== undefined &&
+    s.createdAt.length > 0 && s.updatedAt.length > 0;
+  s.pendingInteractionReported = pending === 'none' || pending === 'approval' || pending === 'question' || completeSnapshot;
   const rawReason: string = getString(m, 'last_turn_outcome') || getString(m, 'last_turn_reason');
   const outcomeStr: string = rawReason === 'cancelled'
     ? 'interrupted'
@@ -639,7 +511,7 @@ export function decodeSessionSummary(raw: JsonRaw): SessionSummary {
     s.lastTurnOutcome = outcomeStr;
   }
   s.archived = getBoolean(m, 'archived', getBoolean(meta, 'archived', false));
-  s.archivedAt = decodeSessionTimestamp(m, 'archived_at') || decodeSessionTimestamp(meta, 'archived_at');
+  s.archivedAt = getTimestamp(m, 'archived_at') || getTimestamp(meta, 'archived_at');
   s.lastPrompt = getString(m, 'last_prompt') || getString(meta, 'last_prompt');
   s.metadataRawJson = getRawJsonString(m, 'metadata') ?? '';
   s.hostId = getString(m, 'host_id');
@@ -719,64 +591,6 @@ export function decodeSessionListResponse(raw: JsonRaw): SessionListResponse {
     nextPageToken: nextPageToken,
     unavailableHosts: unavailableHosts
   };
-}
-
-export function decodeSessionWarnings(raw: JsonRaw): SessionWarning[] {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const list: JsonList = m !== undefined ? getList(m, 'warnings') : asJsonList(raw);
-  const result: SessionWarning[] = [];
-  for (let i: number = 0; i < list.length; i++) {
-    const wm: JsonMap | undefined = asJsonMap(list[i]);
-    if (wm !== undefined) {
-      const sevStr: string = getString(wm, 'severity', 'warning');
-      const sev: SessionWarningSeverity = sevStr === 'error' ? 'error' : (sevStr === 'info' ? 'info' : 'warning');
-      result.push({
-        code: getString(wm, 'code'),
-        message: getString(wm, 'message'),
-        severity: sev
-      });
-    }
-  }
-  return result;
-}
-
-export function decodeSessionEnvironmentBinding(raw: JsonRaw): SessionEnvironmentBinding {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  return {
-    workspaceId: getString(m, 'workspace_id'),
-    environmentId: getString(m, 'environment_id'),
-    cwd: getOptionalString(m, 'cwd')
-  };
-}
-
-export function decodeSessionEnvironments(raw: JsonRaw): SessionEnvironmentInfo[] {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const list: JsonList = m !== undefined ? getList(m, 'environments') : asJsonList(raw);
-  const result: SessionEnvironmentInfo[] = [];
-  for (let i: number = 0; i < list.length; i++) {
-    const em: JsonMap | undefined = asJsonMap(list[i]);
-    if (em !== undefined) {
-      const typeStr: string = getString(em, 'type', 'local');
-      const envType: SessionEnvironmentType = (typeStr === 'ssh' || typeStr === 'docker' || typeStr === 'command')
-        ? typeStr
-        : 'local';
-      const statusStr: string = getString(em, 'status', 'ready');
-      const envStatus: SessionEnvironmentStatus = (
-        statusStr === 'pending' ||
-        statusStr === 'connecting' ||
-        statusStr === 'ready' ||
-        statusStr === 'disconnected' ||
-        statusStr === 'disposed'
-      ) ? statusStr : 'ready';
-      result.push({
-        environmentId: getString(em, 'environment_id'),
-        type: envType,
-        status: envStatus,
-        connectError: getOptionalString(em, 'connect_error')
-      });
-    }
-  }
-  return result;
 }
 
 export function decodeBatchSessionActionResult(raw: JsonRaw): BatchSessionActionResult {

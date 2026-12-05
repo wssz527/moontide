@@ -54,14 +54,17 @@ import {
 import {
   ChatRowModel,
   ChatSubagentSummary,
+  TransitionOwnerTracker,
   buildChatSubagentSummaries,
   buildRows,
   chatRowKey,
-  mapItemKind
+  mapItemKind,
+  patchTurnInRows
 } from '../models/ChatRowModels';
 import {
   ComposerChip,
   describeChatChannelReadiness,
+  isVisibleRemotePrompt,
   matchesChatSourceHost
 } from '../models/ChatComposerModels';
 import { ChatQueueDriver, sendBoundLocalPrompt } from './ChatQueueDriver';
@@ -273,6 +276,7 @@ export class ChatStreamController {
   private turnChanges: Map<string, number> = new Map<string, number>();
   private turns: ConversationTurnState[] = [];
   private rowIndex: Map<string, ChatRowModel> = new Map<string, ChatRowModel>();
+  private readonly transitionOwners: TransitionOwnerTracker = new TransitionOwnerTracker();
   private deltaBuffer: Map<string, DeltaEntry> = new Map<string, DeltaEntry>();
   private batchTimer: number = -1;
   private autoSendTimer: number = -1;
@@ -1236,7 +1240,7 @@ export class ChatStreamController {
     for (const prompt of snapshot.queued) {
       this.localQueue.acknowledge(prompt.promptId);
     }
-    this.applyQueue(snapshot.queued.slice());
+    this.applyQueue(snapshot.queued.filter((prompt: PromptQueueItem): boolean => isVisibleRemotePrompt(prompt)));
     this.queueIdleConfirmed = snapshot.active === undefined && snapshot.queued.length === 0;
     this.scheduleAutoSend();
   }
@@ -1885,7 +1889,7 @@ export class ChatStreamController {
         this.focus.liveStreamActive = true;
       }
       this.flushDeltas();
-      this.rebuildRows();
+      this.rebuildTurnRows(target);
     }
     this.localQueue.observeTurn(target);
     this.scheduleAutoSend();
@@ -1906,7 +1910,7 @@ export class ChatStreamController {
           }
         }
       }
-      this.rebuildRows();
+      this.rebuildTurnRows(target);
       this.settleStreamingState();
       this.recordNormalTurnCompletion(target);
       this.focus.bumpSessionMutation();
@@ -1954,7 +1958,7 @@ export class ChatStreamController {
         turn.outcome = step.outcome;
       }
     }
-    this.rebuildRows();
+    this.rebuildTurnRows(turn);
   }
 
   private clearIdleFallbackTimer(): void {
@@ -2059,6 +2063,9 @@ export class ChatStreamController {
     if (existingRow !== undefined) {
       const wasRunning: boolean = existingRow.status === 'running';
       const previousStage: ToolCallStage = existingRow.toolStage;
+      const prevFilePath: string = existingRow.filePath;
+      const prevHasFile: boolean = existingRow.hasFileCard;
+      const prevHasDiff: boolean = existingRow.hasDiff;
       const content: RowContentSnapshot = snapshotRowContent(existingRow);
       const finalFrame: boolean = frame.type === 'item.ended';
       if (finalFrame) {
@@ -2088,13 +2095,13 @@ export class ChatStreamController {
         this.streamTick += 1;
       }
       if (item.type === 'assistant_message' && frame.type === 'item.ended' && turn.status === 'ended') {
-        this.rebuildRows();
+        this.rebuildTurnRows(turn);
       } else if (item.type === 'tool_call' && ((item.stage !== undefined && item.stage !== previousStage) ||
         existingRow.hasSubagent)) {
         // Stage or late subagent refs decide whether a tool may be grouped.
-        this.rebuildRows();
+        this.rebuildTurnRows(turn);
       } else {
-        this.assignTransitionOwners();
+        this.transitionOwners.updateRow(existingRow, prevFilePath, prevHasFile, prevHasDiff, this.rows);
       }
       if (item.type === 'tool_call' && existingRow.hasSubagent) {
         void this.refreshSubagents();
@@ -2123,7 +2130,7 @@ export class ChatStreamController {
     if (row.kind === 'tool_call') {
       // Only a new tool can reshape a run: it either joins the one above it or starts its own. The
       // list length may not change when it joins, so the tick is what tells the stage to follow.
-      this.rebuildRows();
+      this.rebuildTurnRows(turn);
       this.streamTick += 1;
       if (row.hasSubagent) {
         void this.refreshSubagents();
@@ -2131,7 +2138,7 @@ export class ChatStreamController {
     } else {
       // Prose, thinking and notices never regroup anything by themselves; appending keeps the rest
       // of a long history from being re-derived on every streamed item.
-      this.assignTransitionOwners();
+      this.transitionOwners.updateRow(row, '', false, false, this.rows);
     }
     if (frame.type === 'item.ended') {
       this.settleStreamingState();
@@ -2263,8 +2270,11 @@ export class ChatStreamController {
       patch.inputText !== undefined || patch.status !== undefined ||
       patch.outcome !== undefined || patch.endedAt !== undefined;
     if (presentationTouched) {
+      const prevFile: string = row.filePath;
+      const prevHasFile: boolean = row.hasFileCard;
+      const prevHasDiff: boolean = row.hasDiff;
       row.refreshToolPresentation();
-      this.assignTransitionOwners();
+      this.transitionOwners.updateRow(row, prevFile, prevHasFile, prevHasDiff, this.rows);
     }
     // The turn snapshot settles from `turn.items`, so the patch has to land there before the
     // streaming state is re-evaluated; otherwise an implicitly ended item keeps the agent "running".
@@ -2280,7 +2290,7 @@ export class ChatStreamController {
       patch.agentRefs !== undefined) {
       // The stage decides whether a tool may be folded (an awaiting-approval tool never is), and a
       // late tool name or subagent ref reshapes grouping immediately.
-      this.rebuildRows();
+      this.rebuildTurnRows(this.findTurn(frame.turnId));
     } else {
       this.touchRows();
     }
@@ -2495,8 +2505,13 @@ export class ChatStreamController {
       if (row.kind === 'tool_call' || row.kind === 'progress') {
         // `NotifyUser` progress and argument summaries are derived from the streamed input text, so
         // the card must be recomputed as the partial JSON grows — not only on the next tool frame.
+        const prevFile: string = row.filePath;
+        const prevHasFile: boolean = row.hasFileCard;
+        const prevHasDiff: boolean = row.hasDiff;
         row.refreshToolPresentation();
-        this.assignTransitionOwners();
+        if (row.filePath !== prevFile || row.hasFileCard !== prevHasFile || row.hasDiff !== prevHasDiff) {
+          this.transitionOwners.updateRow(row, prevFile, prevHasFile, prevHasDiff, this.rows);
+        }
       }
     } else {
       row.text = `${row.text}${entry.text}`;
@@ -2537,7 +2552,7 @@ export class ChatStreamController {
     this.clearBufferedDelta(rowKey);
     // The removed item may have been one member of a tool run, so the run itself is recomputed
     // instead of only dropping the row from the flat list.
-    this.rebuildRows();
+    this.rebuildTurnRows(turn);
     this.settleStreamingState();
   }
 
@@ -2818,6 +2833,20 @@ export class ChatStreamController {
   // folded run. Seeding from `rows` alone would hand `buildTurnRows` a fresh model for every child
   // on each rebuild, while the mounted sub-card keeps its ForEach key and stays bound to the old
   // instance — a running tool would freeze under an expanded group.
+  private rebuildTurnRows(turn: ConversationTurnState | undefined): void {
+    if (turn === undefined || this.rows.length === 0) {
+      this.rebuildRows();
+      return;
+    }
+    const idx: number = this.turns.indexOf(turn);
+    if (idx < 0) {
+      this.rebuildRows();
+      return;
+    }
+    this.rows = patchTurnInRows(this.activeSessionId, this.turns, idx, this.rows, this.rowIndex, this.hostId());
+    this.transitionOwners.rebuild(this.rows);
+  }
+
   private rebuildRows(): void {
     const previous: Map<string, ChatRowModel> = new Map<string, ChatRowModel>();
     this.rowIndex.forEach((row: ChatRowModel, key: string) => {
@@ -2826,7 +2855,7 @@ export class ChatStreamController {
     const rebuilt: ChatRowModel[] = buildRows(this.activeSessionId, this.turns, previous, this.hostId());
     this.indexRows(rebuilt);
     this.rows = rebuilt;
-    this.assignTransitionOwners();
+    this.transitionOwners.rebuild(this.rows);
   }
 
   private indexRows(rows: ChatRowModel[]): void {
@@ -2843,30 +2872,7 @@ export class ChatStreamController {
   }
 
   private assignTransitionOwners(): void {
-    const lastFileRow: Map<string, string> = new Map<string, string>();
-    const lastDiffRow: Map<string, string> = new Map<string, string>();
-    const all: ChatRowModel[] = [];
-    for (let i = 0; i < this.rows.length; i++) {
-      all.push(this.rows[i]);
-      const children: ChatRowModel[] = this.rows[i].groupChildren;
-      for (let c = 0; c < children.length; c++) {
-        all.push(children[c]);
-      }
-    }
-    for (let i = 0; i < all.length; i++) {
-      const row: ChatRowModel = all[i];
-      if (row.hasFileCard) {
-        lastFileRow.set(row.filePath, row.rowKey);
-      }
-      if (row.hasDiff) {
-        lastDiffRow.set(row.filePath, row.rowKey);
-      }
-    }
-    for (let i = 0; i < all.length; i++) {
-      const row: ChatRowModel = all[i];
-      row.ownsFileTransition = row.hasFileCard && lastFileRow.get(row.filePath) === row.rowKey;
-      row.ownsDiffTransition = row.hasDiff && lastDiffRow.get(row.filePath) === row.rowKey;
-    }
+    this.transitionOwners.rebuild(this.rows);
   }
 
   dispose(): void {

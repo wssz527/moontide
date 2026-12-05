@@ -42,6 +42,7 @@ import {
   resolveContextImageQuoteTarget
 } from '../models/ChatContextImages';
 import { stripAnsiCodes } from '../models/ChatTextSegments';
+import { isSoftKeyboardCompressed, shouldHideAmbientChatStrips } from '../models/ChatSlashSkillModels';
 import { ChatScrollSnapshot } from '../state/ChatSessionCache';
 import {
   ChatStreamController,
@@ -355,6 +356,8 @@ export struct ChatStagePanel {
   @Local private atBottom: boolean = true;
   @Local private unseenNewContent: boolean = false;
   @Local private listViewportHeight: number = 0;
+  @Local private stageHeightVp: number = 0;
+  @Local private slashOverlayOpen: boolean = false;
   private listViewportWidth: number = 0;
   @Local private wakingUp: boolean = false;
   @Local private skeletonPulseDim: boolean = false;
@@ -434,6 +437,7 @@ export struct ChatStagePanel {
   aboutToDisappear(): void {
     this.persistCurrentScrollStateForUnload();
     this.disposed = true;
+    this.slashOverlayOpen = false;
     this.galleryVisible = false;
     this.galleryImages = [];
     this.galleryIndex = 0;
@@ -755,25 +759,15 @@ export struct ChatStagePanel {
     this.focus.clearPendingJump();
   }
 
-  @Monitor('focus.lastSessionMutationSeq', 'focus.lastConfigMutationSeq')
-  onProfileMutated(): void {
+  @Monitor('focus.lastSessionMutationSeq', 'focus.lastConfigMutationSeq', 'focus.lastWorkspaceMutationSeq')
+  onExternalMutation(): void {
     this.scheduleRefresh(false);
   }
 
-  @Monitor('focus.lastWorkspaceMutationSeq')
-  onWorkspaceMutated(): void {
-    this.scheduleRefresh(false);
-  }
-
-  @Monitor('focus.realtimeChannelRevision')
-  onRealtimeChannelChanged(): void {
+  @Monitor('focus.realtimeChannelRevision', 'focus.connectionHealth')
+  onChannelOrHealthChanged(monitor: IMonitor): void {
     this.controller.refreshChannelReadiness();
-  }
-
-  @Monitor('focus.connectionHealth')
-  onHealthChanged(): void {
-    this.controller.refreshChannelReadiness();
-    if (this.focus.activeHostId.length > 0) {
+    if (!monitor.dirty.includes('focus.connectionHealth') || this.focus.activeHostId.length > 0) {
       return;
     }
     if (this.focus.connectionHealth === ConnectionHealthState.ONLINE) {
@@ -2131,6 +2125,7 @@ export struct ChatStagePanel {
             .width('100%')
           })
           .key((item: ChatRowModel, _index: number) => this.rowListKey(item))
+          .virtualScroll({ totalCount: this.controller.rows.length, reusable: false })
 
         ListItem() {
           Column()
@@ -2303,6 +2298,21 @@ export struct ChatStagePanel {
     }
   }
 
+  private effectiveBottomReserveVp(): number {
+    if (isSoftKeyboardCompressed(this.stageHeightVp, this.breakpoints.heightVp)) {
+      return Math.min(this.bottomReserveVp, 4);
+    }
+    return this.bottomReserveVp;
+  }
+
+  private shouldShowAmbientStrips(): boolean {
+    return !shouldHideAmbientChatStrips(
+      this.slashOverlayOpen,
+      this.stageHeightVp,
+      this.breakpoints.heightVp
+    );
+  }
+
   @Builder
   private renderBottomDock(): void {
     Column() {
@@ -2344,6 +2354,9 @@ export struct ChatStagePanel {
         materialTier: this.materialTier(),
         leftHandComfort: this.focus.isLeftHandComfort(),
         compactHeight: this.isShortScreen(),
+        stageHeightVp: this.stageHeightVp,
+        windowHeightVp: this.breakpoints.heightVp,
+        topReserveVp: this.topReserveVp,
         writeEnabled: this.controller.channelCanWrite,
         writeDisabledReason: this.controller.channelBlockReason,
         onInteractionEnded: (source: RemoteSourceSnapshot, message: string) => this.handleInteractionEnded(source, message)
@@ -2356,6 +2369,8 @@ export struct ChatStagePanel {
         isDark: this.focus.isDarkTheme(),
         materialTier: this.materialTier(),
         compactHeight: this.isShortScreen(),
+        stageHeightVp: this.stageHeightVp,
+        topReserveVp: this.topReserveVp,
         streaming: this.controller.isStreaming,
         contextPercent: this.controller.contextPercent,
         completedTurnSeq: this.controller.lastCompletedTurnSeq,
@@ -2375,11 +2390,14 @@ export struct ChatStagePanel {
         },
         onCompactionRequested: () => {
           this.scheduleRefresh(true);
+        },
+        onSlashOverlayChanged: (visible: boolean) => {
+          this.slashOverlayOpen = visible;
         }
       })
     }
     .width('100%')
-    .padding({ left: KimiSpacing.SM, right: KimiSpacing.SM, bottom: this.bottomReserveVp })
+    .padding({ left: KimiSpacing.SM, right: KimiSpacing.SM, bottom: this.effectiveBottomReserveVp() })
   }
 
   @Builder
@@ -2435,8 +2453,10 @@ export struct ChatStagePanel {
               this.renderErrorState()
             } else {
               this.renderStream()
-              this.renderSubagentStrip()
-              this.renderGoalStrip()
+              if (this.shouldShowAmbientStrips()) {
+                this.renderSubagentStrip()
+                this.renderGoalStrip()
+              }
             }
             this.renderBottomDock()
           }
@@ -2447,6 +2467,12 @@ export struct ChatStagePanel {
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette().canvasBg)
+      .onAreaChange((_previous: Area, area: Area) => {
+        const nextHeight: number = typeof area.height === 'number' ? area.height : 0;
+        if (nextHeight > 0 && Math.abs(nextHeight - this.stageHeightVp) >= 2) {
+          this.stageHeightVp = nextHeight;
+        }
+      })
       .bindSheet(this.compactionSummary.length > 0, this.renderCompactionSummary(), {
         height: this.isShortScreen() ? '64%' : '72%',
         preferType: this.breakpoints.isWideSplitLayout ? SheetType.CENTER : SheetType.BOTTOM,

@@ -46,7 +46,11 @@ export class LocalPromptDraft {
       new ComposerChip(chip.kind, chip.label, chip.value, chip.chipId, chip.badge, chip.size, chip.comment, chip.workspaceId));
     this.quoteRefs = quoteRefs.map((ref: QuoteRef) => new QuoteRef(ref.fullText, ref.source, ref.comment, ref.label));
     this.quoteComment = quoteComment;
-    this.previewText = editText.trim() || promptContentPreview(request.content, this.quoteRefs);
+    const skillPreview: string = this.chips
+      .filter((chip: ComposerChip): boolean => chip.kind === 'skill' && chip.label.trim().length > 0)
+      .map((chip: ComposerChip): string => chip.label.startsWith('/') ? chip.label : `/${chip.label}`)
+      .join(' ');
+    this.previewText = editText.trim() || promptContentPreview(request.content, this.quoteRefs) || skillPreview;
     this.hostId = hostId;
     this.source = source;
     this.createdAt = Date.now();
@@ -69,7 +73,10 @@ export function buildQueueStripItems(local: LocalPromptDraft[], remote: PromptQu
       origin: 'local' });
   }
   for (const prompt of remote) {
-    items.push({ id: prompt.promptId, preview: promptPreview(prompt), origin: 'remote' });
+    const preview: string = promptPreview(prompt);
+    if (preview.length > 0) {
+      items.push({ id: prompt.promptId, preview: preview, origin: 'remote' });
+    }
   }
   return items;
 }

@@ -2960,3 +2960,138 @@ test('background completions update stable IDs and summarize burst overflow with
   assert.equal(session(renewed), 'one');
   assert.notEqual(renewed.id, individual[0].id);
 });
+
+test('status-less REST pending interactions stay actionable and stale empty snapshots cannot clear newer WS approvals', async t => {
+  const f = await liveFixture(t, true);
+  f.focus.activeLocalOrigin = 'http://localhost:3000';
+  const id = 'status-less-approval';
+  const restApproval = {
+    interaction_id: 'openapi-approval',
+    session_id: id,
+    agent_id: 'main',
+    created_at: timestamp(1),
+    kind: 'approval',
+    request: { tool_name: 'Bash', action: 'npm test', expires_at: new Date(Date.now() + 60_000).toISOString() }
+  };
+  let respondCalls = 0;
+  let pendingItems = [restApproval];
+  let pendingGate = null;
+  f.network.replyWith((path, _params, request) => {
+    if (path.endsWith('/interactions')) {
+      return pendingGate ? pendingGate.promise : ok({ items: pendingItems });
+    }
+    if (request.method === 'POST' && path.includes('/interactions/')) {
+      respondCalls += 1;
+      return ok({ outcome: 'approved', ended_at: timestamp(9) });
+    }
+    if (path.endsWith(`/${id}`)) return sessionReply(id, '', 'turn', 'approval', 2);
+  });
+  emitWire(f, modernSession(id, 2, { activity: 'turn', pending_interaction: 'approval' }));
+  await nextTick();
+  const firstNotice = f.notificationsFor(id)[0];
+  assert.ok(firstNotice);
+  assert.equal(firstNotice.content.normal.title, '会话请求审批');
+  f.choose(firstNotice, '允许');
+  await nextTick();
+  assert.equal(respondCalls, 1);
+
+  const staleRead = deferred();
+  pendingGate = staleRead;
+  emitWire(f, modernSession(id, 3, { activity: 'turn', pending_interaction: 'none' }));
+  await nextTick();
+  const newerApproval = {
+    type: 'interaction',
+    event_created_at: timestamp(4),
+    interaction_id: 'newer-ws-approval',
+    session_id: id,
+    agent_id: 'main',
+    status: 'pending',
+    kind: 'approval',
+    request: { tool_name: 'Bash', action: 'git status', expires_at: new Date(Date.now() + 60_000).toISOString() }
+  };
+  pendingItems = [{
+    interaction_id: 'newer-ws-approval',
+    session_id: id,
+    agent_id: 'main',
+    created_at: timestamp(4),
+    kind: 'approval',
+    request: newerApproval.request
+  }];
+  emitWire(f, newerApproval);
+  await nextTick();
+  const newerNotice = f.notificationsFor(id).at(-1);
+  assert.ok(newerNotice);
+  assert.match(newerNotice.content.normal.text, /git status/);
+  pendingGate = null;
+  staleRead.resolve(ok({ items: [] }));
+  await nextTick();
+  assert.ok(!f.cancellations.includes(newerNotice.id));
+  f.choose(newerNotice, '允许');
+  await nextTick();
+  assert.equal(respondCalls, 2);
+});
+
+test('legacy HTTP 404 on /interactions preserves WS approvals and still settles idle completion', async t => {
+  const f = await liveFixture(t);
+  const id = 'legacy-404-interactions';
+  f.network.replyWith(path => {
+    if (path.endsWith('/interactions')) return httpResponse(404, { code: 404, msg: 'route not found' });
+    if (path.endsWith(`/${id}`)) return sessionReply(id, '', 'idle', 'none', 5);
+  });
+  emitWire(f, modernTurn(id, '1', 'main', 1, 'running'));
+  emitWire(f, {
+    type: 'interaction',
+    event_created_at: timestamp(2),
+    interaction_id: 'legacy-ws-approval',
+    session_id: id,
+    agent_id: 'main',
+    status: 'pending',
+    kind: 'approval',
+    request: { tool_name: 'Bash', action: 'ls -la', expires_at: new Date(Date.now() + 60_000).toISOString() }
+  });
+  emitWire(f, modernSession(id, 3, { activity: 'turn', pending_interaction: 'approval' }));
+  await nextTick();
+  const approvalNotice = f.notificationsFor(id)[0];
+  assert.ok(approvalNotice);
+  assert.ok(!f.cancellations.includes(approvalNotice.id));
+
+  emitWire(f, {
+    type: 'interaction',
+    event_created_at: timestamp(4),
+    interaction_id: 'legacy-ws-approval',
+    session_id: id,
+    agent_id: 'main',
+    status: 'ended',
+    outcome: 'approved',
+    ended_at: timestamp(4),
+    kind: 'approval',
+    request: { tool_name: 'Bash', action: 'ls -la', expires_at: new Date(Date.now() + 60_000).toISOString() }
+  });
+  emitWire(f, modernTurn(id, '1', 'main', 5, 'ended', 'completed'));
+  emitWire(f, modernSession(id, 6, { activity: 'idle', pending_interaction: 'none', last_turn_outcome: 'completed' }));
+  await nextTick();
+  assert.equal(f.completions().length, 1);
+});
+
+test('a complete session with omitted pending state still reconciles notification approvals through REST', async (t) => {
+  const f = await liveFixture(t);
+  const id = 'session-complete-pending-omission';
+  const approval = interactionReply('approval-snapshot', id);
+  let items = [approval];
+  f.network.replyWith(path => path.endsWith('/interactions') ? ok({ items }) : undefined);
+  emitWire(f, modernSession(id, 1, { activity: 'turn', pending_interaction: 'approval' }));
+  emitWire(f, { type: 'interaction', event_created_at: timestamp(2), ...approval });
+  await nextTick();
+  const [notice] = f.notificationsFor(id);
+  assert.ok(notice);
+  const completeSession = (at) => modernSession(id, at, { workspace_id: 'wd_sample_0123456789ab', cwd: '/workspace',
+    title: 'Session', created_at: timestamp(1), updated_at: timestamp(at), activity: 'turn' });
+  const frame = emitWire(f, completeSession(3));
+  assert.equal(frame.session.pendingInteractionReported, true);
+  await nextTick();
+  assert.deepEqual(f.cancellations, []);
+  items = [];
+  emitWire(f, completeSession(4));
+  await nextTick();
+  assert.deepEqual(f.cancellations, [notice.id]);
+});

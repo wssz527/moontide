@@ -185,8 +185,32 @@ function readString(value: string | undefined): string {
   return typeof value === 'string' && value.trim().length > 0 ? value : '';
 }
 
+function firstNonSpaceIndex(raw: string): number {
+  let start: number = 0;
+  while (start < raw.length && isJsonSpace(raw.charAt(start))) {
+    start += 1;
+  }
+  return start;
+}
+
+function lastNonSpaceIndex(raw: string, start: number): number {
+  let end: number = raw.length - 1;
+  while (end >= start && isJsonSpace(raw.charAt(end))) {
+    end -= 1;
+  }
+  return end;
+}
+
 function parsePayload(raw: string): ToolPayload | undefined {
-  if (!raw.trimStart().startsWith('{')) {
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const start: number = firstNonSpaceIndex(raw);
+  if (start >= raw.length || raw.charAt(start) !== '{') {
+    return undefined;
+  }
+  const end: number = lastNonSpaceIndex(raw, start);
+  if (end <= start || raw.charAt(end) !== '}') {
     return undefined;
   }
   try {
@@ -197,15 +221,29 @@ function parsePayload(raw: string): ToolPayload | undefined {
 }
 
 function parseText(raw: string): string {
+  if (raw.length === 0) {
+    return '';
+  }
+  const start: number = firstNonSpaceIndex(raw);
+  if (start >= raw.length) {
+    return '';
+  }
+  const first: string = raw.charAt(start);
+  if (first === '{' || first === '[') {
+    return '';
+  }
   const trimmed: string = raw.trim();
-  if (trimmed.startsWith('"')) {
+  if (first === '"') {
+    if (!trimmed.endsWith('"') || trimmed.length < 2) {
+      return '';
+    }
     try {
       return readString(ArkJson.parse(trimmed) as string);
     } catch (_err) {
       return '';
     }
   }
-  if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed === 'null') {
+  if (trimmed === 'null') {
     return '';
   }
   return trimmed;
@@ -373,8 +411,15 @@ function readPatch(result: ChatToolPresentation, patch: string, includeStats: bo
 }
 
 function summaryText(raw: string): string {
+  if (raw.length === 0) {
+    return '';
+  }
+  const start: number = firstNonSpaceIndex(raw);
+  if (start >= raw.length || raw.charAt(start) === '{') {
+    return '';
+  }
   const trimmed: string = raw.trim();
-  if (trimmed === '{}' || trimmed === '[]' || trimmed === 'null' || trimmed.startsWith('{')) {
+  if (trimmed === '{}' || trimmed === '[]' || trimmed === 'null') {
     return '';
   }
   return trimmed;

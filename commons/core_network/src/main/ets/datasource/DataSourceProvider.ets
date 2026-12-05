@@ -8,19 +8,12 @@ import {
   RemoteTargetContext
 } from '../models/ProtocolEnvelope';
 import {
-  BuiltinCapabilityItem,
   DeviceListResponse,
-  OAuthLoginCancelResult,
-  OAuthLoginFlow,
-  OAuthLoginStartRequest,
-  OAuthLogoutResult,
   OAuthUsageResult,
   OAuthUserInfoResult,
   RealtimeChannelReadiness,
-  RelayOAuthExchangeRequest,
   RelayUserProfile,
   RemoteControlTunnelStatus,
-  ServerAuthSnapshot,
   ServerCapabilities,
   ServerMeta
 } from '../models/AuthAndDeviceModels';
@@ -36,20 +29,16 @@ import {
   LocalSshConfigResponse,
   RegisterWorkspaceRequest,
   SaveSshHostRequest,
-  SessionEnvironmentBinding,
-  SessionEnvironmentInfo,
   SessionListQuery,
   SessionListResponse,
   RatingAppearance,
   RatingEvent,
   SessionSummary,
-  SessionWarning,
   SshHostItem,
   SshHostTestResult,
   UndoTurnRequest,
   UndoTurnResult,
   UpdateSessionProfileRequest,
-  UpdateWorkspaceRequest,
   WorkspaceItem
 } from '../models/WorkspaceAndSessionModels';
 import {
@@ -73,9 +62,6 @@ import {
   TaskState
 } from '../models/InteractionAndTaskModels';
 import {
-  BrowserElementAnnotation,
-  BrowserTabState,
-  BrowserViewportPreset,
   FileDiffRequest,
   FileDiffResponse,
   FsGrepRequest,
@@ -86,7 +72,6 @@ import {
   FsReadResponse,
   FsSearchRequest,
   FsSearchResponse,
-  FsSuggestRequest,
   GitPullRequestInfo,
   GitStatusRequest,
   GitStatusResponse,
@@ -103,31 +88,17 @@ import {
   CatalogProviderItem,
   GlobalConfigPatch,
   GlobalConfigSnapshot,
-  InstallPluginRequest,
-  MarketplacePluginEntry,
-  McpAuthBeginResult,
-  McpAuthCancelRequest,
-  McpAuthCompleteRequest,
-  McpAuthStatusItem,
-  McpInspectItem,
-  McpInspectRequest,
   McpServerConfig,
   McpServerCreateRequest,
   McpServerEntry,
-  McpServerLocator,
-  McpServerTestRequest,
-  McpServerTestResult,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
-  PluginActionKind,
-  PluginItem,
   ProviderItem,
   ProviderRefreshResult,
   ProviderSaveRequest,
   SetDefaultModelResult,
   SkillItem,
-  ThinkingSpec,
-  ToolItem
+  ThinkingSpec
 } from '../models/SettingsAndCatalogModels';
 import { WsEventListener, WsServerFrame } from '../models/WsProtocolFrames';
 import { getWorkspaceFocusStore, RemoteAccessState, WorkspaceFocusStore } from '../store/WorkspaceFocusStore';
@@ -264,11 +235,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.getRegion();
   }
 
-  setRegion(region: RelayRegion): void {
-    this.delegate.setRegion(region);
-    getWorkspaceFocusStore().activeRelayRegion = region;
-  }
-
   getActiveTarget(): RemoteTargetContext {
     return this.delegate.getActiveTarget();
   }
@@ -324,10 +290,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.getRelayUser();
   }
 
-  exchangeRelayOAuthToken(request: RelayOAuthExchangeRequest): Promise<void> {
-    return this.delegate.exchangeRelayOAuthToken(request);
-  }
-
   logoutRelay(): Promise<void> {
     return this.delegate.logoutRelay();
   }
@@ -367,22 +329,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.registerWorkspace(request, hostId);
   }
 
-  updateWorkspace(workspaceId: string, request: UpdateWorkspaceRequest, hostId?: string): Promise<WorkspaceItem> {
-    return this.delegate.updateWorkspace(workspaceId, request, hostId);
-  }
-
-  deleteWorkspace(workspaceId: string, hostId?: string): Promise<boolean> {
-    return this.delegate.deleteWorkspace(workspaceId, hostId);
-  }
-
-  promoteWorkspacePrimaryDir(workspaceId: string, path: string, hostId?: string): Promise<WorkspaceItem> {
-    return this.delegate.promoteWorkspacePrimaryDir(workspaceId, path, hostId);
-  }
-
-  getWorkspaceTrust(workspaceId: string, hostId?: string): Promise<boolean> {
-    return this.delegate.getWorkspaceTrust(workspaceId, hostId);
-  }
-
   setWorkspaceTrust(workspaceId: string, trusted: boolean, hostId?: string): Promise<boolean> {
     return this.delegate.setWorkspaceTrust(workspaceId, trusted, hostId);
   }
@@ -415,24 +361,8 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.generateSessionTitle(sessionId, request, hostId);
   }
 
-  getSessionWarnings(sessionId: string, hostId?: string): Promise<SessionWarning[]> {
-    return this.delegate.getSessionWarnings(sessionId, hostId);
-  }
-
-  getSessionEnvironment(sessionId: string, hostId?: string): Promise<SessionEnvironmentBinding> {
-    return this.delegate.getSessionEnvironment(sessionId, hostId);
-  }
-
-  getSessionEnvironments(sessionId: string, hostId?: string): Promise<SessionEnvironmentInfo[]> {
-    return this.delegate.getSessionEnvironments(sessionId, hostId);
-  }
-
   cancelSession(sessionId: string, request?: CancelSessionRequest, hostId?: string): Promise<boolean> {
     return this.delegate.cancelSession(sessionId, request, hostId);
-  }
-
-  waitSessionIdle(sessionId: string, timeoutMs?: number, hostId?: string): Promise<SessionSummary> {
-    return this.delegate.waitSessionIdle(sessionId, timeoutMs, hostId);
   }
 
   archiveSession(sessionId: string, hostId?: string): Promise<boolean> {
@@ -445,10 +375,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
 
   batchArchiveSessions(ids: string[], hostId?: string): Promise<BatchSessionActionResult> {
     return this.delegate.batchArchiveSessions(ids, hostId);
-  }
-
-  batchRestoreSessions(ids: string[], hostId?: string): Promise<BatchSessionActionResult> {
-    return this.delegate.batchRestoreSessions(ids, hostId);
   }
 
   deleteSession(sessionId: string, hostId?: string): Promise<boolean> {
@@ -526,16 +452,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     hostId?: string
   ): Promise<AgentTurnsPage> {
     return this.delegate.listAgentTurns(sessionId, agentId, beforeOrdinal, pageSize, hostId);
-  }
-
-  listSideChatVisibleTurns(
-    sessionId: string,
-    agentId: string,
-    beforeOrdinal?: number,
-    pageSize?: number,
-    hostId?: string
-  ): Promise<AgentTurnsPage> {
-    return this.delegate.listSideChatVisibleTurns(sessionId, agentId, beforeOrdinal, pageSize, hostId);
   }
 
   getAgentRuntimeSnapshot(sessionId: string, agentId?: string, hostId?: string): Promise<AgentRuntimeState> {
@@ -663,10 +579,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.grepSessionFiles(sessionId, request, hostId);
   }
 
-  suggestWorkspaceFiles(workspace: string, request: FsSuggestRequest, hostId?: string): Promise<FsSearchResponse> {
-    return this.delegate.suggestWorkspaceFiles(workspace, request, hostId);
-  }
-
   getGitStatus(sessionId: string, request?: GitStatusRequest, hostId?: string): Promise<GitStatusResponse> {
     return this.delegate.getGitStatus(sessionId, request, hostId);
   }
@@ -729,52 +641,12 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.createHostDirectory(path, hostId);
   }
 
-  getBrowserState(sessionId: string): Promise<BrowserTabState> {
-    return this.delegate.getBrowserState(sessionId);
-  }
-
-  navigateBrowser(sessionId: string, url: string): Promise<BrowserTabState> {
-    return this.delegate.navigateBrowser(sessionId, url);
-  }
-
-  setBrowserViewport(sessionId: string, viewport: BrowserViewportPreset): Promise<BrowserTabState> {
-    return this.delegate.setBrowserViewport(sessionId, viewport);
-  }
-
-  setBrowserTakeover(sessionId: string, manualTakeover: boolean): Promise<BrowserTabState> {
-    return this.delegate.setBrowserTakeover(sessionId, manualTakeover);
-  }
-
-  submitBrowserAnnotation(sessionId: string, annotation: BrowserElementAnnotation): Promise<void> {
-    return this.delegate.submitBrowserAnnotation(sessionId, annotation);
-  }
-
   getConfig(hostId?: string): Promise<GlobalConfigSnapshot> {
     return this.delegate.getConfig(hostId);
   }
 
   updateConfig(patch: GlobalConfigPatch, hostId?: string): Promise<GlobalConfigSnapshot> {
     return this.delegate.updateConfig(patch, hostId);
-  }
-
-  getAuthSnapshot(hostId?: string): Promise<ServerAuthSnapshot> {
-    return this.delegate.getAuthSnapshot(hostId);
-  }
-
-  startOAuthLogin(request?: OAuthLoginStartRequest, hostId?: string): Promise<OAuthLoginFlow> {
-    return this.delegate.startOAuthLogin(request, hostId);
-  }
-
-  pollOAuthLogin(provider?: string, hostId?: string): Promise<OAuthLoginFlow | undefined> {
-    return this.delegate.pollOAuthLogin(provider, hostId);
-  }
-
-  cancelOAuthLogin(provider?: string, hostId?: string): Promise<OAuthLoginCancelResult> {
-    return this.delegate.cancelOAuthLogin(provider, hostId);
-  }
-
-  logoutManagedOAuth(provider?: string, hostId?: string): Promise<OAuthLogoutResult> {
-    return this.delegate.logoutManagedOAuth(provider, hostId);
   }
 
   getOAuthUsage(provider?: string, hostId?: string): Promise<OAuthUsageResult> {
@@ -803,10 +675,6 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
 
   listProviders(hostId?: string): Promise<ProviderItem[]> {
     return this.delegate.listProviders(hostId);
-  }
-
-  getProvider(providerId: string, hostId?: string): Promise<ProviderItem> {
-    return this.delegate.getProvider(providerId, hostId);
   }
 
   createProvider(request: ProviderSaveRequest, hostId?: string): Promise<ProviderItem> {
@@ -846,89 +714,13 @@ class SwitchableRemoteDataSource implements IRemoteDataSource {
     return this.delegate.activateSkill(sessionId, skillName, request, hostId);
   }
 
-  listTools(sessionId?: string, hostId?: string): Promise<ToolItem[]> {
-    return this.delegate.listTools(sessionId, hostId);
-  }
-
   listMcpServers(hostId?: string): Promise<McpServerEntry[]> {
     return this.delegate.listMcpServers(hostId);
-  }
-
-  createMcpServer(request: McpServerCreateRequest, hostId?: string): Promise<McpServerEntry[]> {
-    return this.delegate.createMcpServer(request, hostId);
   }
 
   updateMcpServer(name: string, request: McpServerCreateRequest | McpServerConfig, cwdOrHostId?: string,
     hostId?: string): Promise<McpServerEntry[]> {
     return this.delegate.updateMcpServer(name, request, cwdOrHostId, hostId);
-  }
-
-  deleteMcpServer(name: string, hostId?: string): Promise<McpServerEntry[]> {
-    return this.delegate.deleteMcpServer(name, hostId);
-  }
-
-  inspectMcpServers(request?: McpInspectRequest, hostId?: string): Promise<McpInspectItem[]> {
-    return this.delegate.inspectMcpServers(request, hostId);
-  }
-
-  testMcpServer(request: McpServerTestRequest, hostId?: string): Promise<McpServerTestResult> {
-    return this.delegate.testMcpServer(request, hostId);
-  }
-
-  getMcpAuthStatuses(hostId?: string): Promise<McpAuthStatusItem[]> {
-    return this.delegate.getMcpAuthStatuses(hostId);
-  }
-
-  beginMcpAuth(locator: McpServerLocator, hostId?: string): Promise<McpAuthBeginResult> {
-    return this.delegate.beginMcpAuth(locator, hostId);
-  }
-
-  completeMcpAuth(request: McpAuthCompleteRequest, hostId?: string): Promise<void> {
-    return this.delegate.completeMcpAuth(request, hostId);
-  }
-
-  cancelMcpAuth(request: McpAuthCancelRequest, hostId?: string): Promise<void> {
-    return this.delegate.cancelMcpAuth(request, hostId);
-  }
-
-  resetMcpAuth(locator: McpServerLocator, hostId?: string): Promise<void> {
-    return this.delegate.resetMcpAuth(locator, hostId);
-  }
-
-  listCapabilities(hostId?: string): Promise<BuiltinCapabilityItem[]> {
-    return this.delegate.listCapabilities(hostId);
-  }
-
-  getCapability(capabilityId: string, hostId?: string): Promise<BuiltinCapabilityItem> {
-    return this.delegate.getCapability(capabilityId, hostId);
-  }
-
-  installCapability(
-    capabilityId: string,
-    stopRunningProcesses?: boolean,
-    hostId?: string
-  ): Promise<BuiltinCapabilityItem> {
-    return this.delegate.installCapability(capabilityId, stopRunningProcesses, hostId);
-  }
-
-  listPlugins(hostId?: string): Promise<PluginItem[]> {
-    return this.delegate.listPlugins(hostId);
-  }
-
-  getPlugin(pluginId: string, locale?: string, hostId?: string): Promise<PluginItem> {
-    return this.delegate.getPlugin(pluginId, locale, hostId);
-  }
-
-  listPluginMarketplace(hostId?: string): Promise<MarketplacePluginEntry[]> {
-    return this.delegate.listPluginMarketplace(hostId);
-  }
-
-  installPlugin(request: InstallPluginRequest, hostId?: string): Promise<PluginItem> {
-    return this.delegate.installPlugin(request, hostId);
-  }
-
-  mutatePlugin(pluginId: string, action: PluginActionKind, hostId?: string): Promise<boolean> {
-    return this.delegate.mutatePlugin(pluginId, action, hostId);
   }
 
   listSshHosts(): Promise<SshHostItem[]> {

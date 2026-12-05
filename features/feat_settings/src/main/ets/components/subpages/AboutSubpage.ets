@@ -28,14 +28,15 @@ import {
   saveAppPreferences
 } from '@kimi/core_storage';
 import { AppUpdateManifest, fetchUpdateManifest, InstalledAppVersion, readInstalledAppVersion } from '../../models/AppUpdate';
-import { SettingsSubpageId } from '../../models/SettingsUiTypes';
+import { dataSourceModeLabel, SettingsSubpageId } from '../../models/SettingsUiTypes';
 import {
   SETTINGS_ROW_MIN_HEIGHT,
   SettingsGroupedCard,
   SettingsKeyValueRow,
   SettingsNavItemRow,
   SettingsRowDivider,
-  settingsRowPressFeedback
+  settingsRowPressFeedback,
+  SettingsScrollPage
 } from '../common/SettingsNativeRows';
 
 const DEVELOPER_UNLOCK_TAPS: number = 5;
@@ -100,18 +101,9 @@ export struct AboutSubpage {
     this.caps = DataSourceProvider.getActiveDataSource().getCapabilities();
   }
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
-  }
-
-  private modeLabel(): string {
-    if (this.focus.activeDataSourceMode === 'live_relay') {
-      return '公网中转';
-    }
-    if (this.focus.activeDataSourceMode === 'live_local') {
-      return '局域网直连';
-    }
-    return '示例演示';
   }
 
   private openSubpage(page: SettingsSubpageId): void {
@@ -243,7 +235,7 @@ export struct AboutSubpage {
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: {
         value: '确认撤回并退出',
-        fontColor: this.palette().dangerRed,
+        fontColor: this.palette.dangerRed,
         action: () => {
           if (this.revokingPrivacy) {
             return;
@@ -264,7 +256,7 @@ export struct AboutSubpage {
           .height(56)
           .borderRadius(14)
           .objectFit(ImageFit.Cover)
-          .border({ width: 0.5, color: this.palette().borderHairline })
+          .border({ width: 0.5, color: this.palette.borderHairline })
           .onError(() => {
             this.appIconDrawable = undefined;
           })
@@ -272,29 +264,29 @@ export struct AboutSubpage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.moon_fill'))
             .fontSize(28)
-            .fontColor([this.palette().primaryOnBrand])
+            .fontColor([this.palette.primaryOnBrand])
         }
         .width(56)
         .height(56)
         .borderRadius(14)
-        .backgroundColor(this.palette().primaryBrand)
+        .backgroundColor(this.palette.primaryBrand)
       }
 
       Text('月引')
         .fontSize(scaleChromeFontSize(KimiTypography.TITLE_LG, this.prefs.appFontScale))
         .lineHeight(scaleChromeLineHeight(26, this.prefs.appFontScale))
         .fontWeight(600)
-        .fontColor(this.palette().textPrimary)
+        .fontColor(this.palette.textPrimary)
 
       Text(`v${this.installedVersion.versionName} (${this.installedVersion.versionCode})`)
         .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
         .lineHeight(scaleChromeLineHeight(17, this.prefs.appFontScale))
-        .fontColor(this.palette().textTertiary)
+        .fontColor(this.palette.textTertiary)
 
       Text('独立开发的第三方 HarmonyOS 客户端，与 Kimi / 月之暗面（Moonshot AI）无隶属关系')
         .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
         .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-        .fontColor(this.palette().textSecondary)
+        .fontColor(this.palette.textSecondary)
         .textAlign(TextAlign.Center)
         .width('100%')
         .padding({ left: 12, right: 12 })
@@ -309,7 +301,7 @@ export struct AboutSubpage {
     SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
       SettingsNavItemRow({
         rowTitle: this.checkingUpdate ? '正在检查更新…' : '检查更新',
-        titleTone: this.palette().accentLink,
+        titleTone: this.palette.accentLink,
         isDark: this.focus.isDarkTheme(),
         showArrow: false,
         enabledState: !this.checkingUpdate && !this.openingDownload,
@@ -324,20 +316,20 @@ export struct AboutSubpage {
             .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textPrimary)
+            .fontColor(this.palette.textPrimary)
             .width('100%')
           if (this.update.releaseNotes) {
             Text(this.update.releaseNotes)
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-              .fontColor(this.palette().textSecondary)
+              .fontColor(this.palette.textSecondary)
               .width('100%')
           }
           if (!this.update.downloadUrl) {
             Text('此版本尚未提供下载链接。')
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-              .fontColor(this.palette().textSecondary)
+              .fontColor(this.palette.textSecondary)
               .width('100%')
           }
         }
@@ -346,7 +338,7 @@ export struct AboutSubpage {
         if (this.update.downloadUrl) {
           SettingsNavItemRow({
             rowTitle: '前往下载更新',
-            titleTone: this.palette().accentLink,
+            titleTone: this.palette.accentLink,
             isDark: this.focus.isDarkTheme(),
             enabledState: !this.openingDownload,
             onTap: (): void => {
@@ -362,7 +354,7 @@ export struct AboutSubpage {
         Text(this.updateStatus)
           .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
           .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-          .fontColor(this.palette().textSecondary)
+          .fontColor(this.palette.textSecondary)
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 12 })
       }
@@ -399,12 +391,12 @@ export struct AboutSubpage {
           Text('撤回隐私授权')
             .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
-            .fontColor(this.palette().dangerRed)
+            .fontColor(this.palette.dangerRed)
             .width('100%')
           Text('清除本地登录态与凭证，并退出应用')
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().textTertiary)
+            .fontColor(this.palette.textTertiary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -414,7 +406,7 @@ export struct AboutSubpage {
 
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(16)
-          .fontColor([this.palette().textTertiary])
+          .fontColor([this.palette.textTertiary])
           .flexShrink(0)
       }
       .width('100%')
@@ -430,99 +422,80 @@ export struct AboutSubpage {
   }
 
   build() {
-    Column() {
-      Scroll() {
-        Column({ space: KimiSpacing.MD }) {
-          this.renderBrandHeader()
+    SettingsScrollPage({ isDark: this.focus.isDarkTheme(), bottomReserveVp: this.bottomReserveVp }) {
+      this.renderBrandHeader()
 
-          SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
-            SettingsKeyValueRow({
-              rowTitle: '作者',
-              rowValue: '我叫拉拉呀',
-              isDark: this.focus.isDarkTheme()
-            })
-            SettingsRowDivider({ isDark: this.focus.isDarkTheme() })
-            SettingsNavItemRow({
-              rowTitle: '版本',
-              rowValue: `${this.installedVersion.versionName} (${this.installedVersion.versionCode})`,
-              isDark: this.focus.isDarkTheme(),
-              showArrow: false,
-              onTap: (): void => {
-                this.tapVersion();
-              }
-            })
+      SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
+        SettingsKeyValueRow({
+          rowTitle: '作者',
+          rowValue: '我叫拉拉呀',
+          isDark: this.focus.isDarkTheme()
+        })
+        SettingsRowDivider({ isDark: this.focus.isDarkTheme() })
+        SettingsNavItemRow({
+          rowTitle: '版本',
+          rowValue: `${this.installedVersion.versionName} (${this.installedVersion.versionCode})`,
+          isDark: this.focus.isDarkTheme(),
+          showArrow: false,
+          onTap: (): void => {
+            this.tapVersion();
           }
-
-          this.renderUpdateCheck()
-
-          SettingsGroupedCard({
-            groupTitle: '问题反馈',
-            isDark: this.focus.isDarkTheme(),
-            isModalMode: this.isModalMode
-          }) {
-            SettingsNavItemRow({
-              rowTitle: '问题反馈与诊断报告',
-              rowValue: '填写说明或导出诊断',
-              isDark: this.focus.isDarkTheme(),
-              onTap: (): void => {
-                this.openSubpage('feedback');
-              }
-            })
-          }
-
-          this.renderLegalAndPrivacyCard()
-
-          SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
-            SettingsKeyValueRow({
-              rowTitle: '系统接口',
-              rowValue: `HarmonyOS API ${this.capabilityReport.sdkApiVersion}`,
-              isDark: this.focus.isDarkTheme(),
-              monospace: true
-            })
-            SettingsRowDivider({ isDark: this.focus.isDarkTheme() })
-            SettingsKeyValueRow({
-              rowTitle: '协议基线',
-              rowValue: `Desktop ${this.caps.serverVersion}`,
-              isDark: this.focus.isDarkTheme(),
-              monospace: true
-            })
-            SettingsRowDivider({ isDark: this.focus.isDarkTheme() })
-            SettingsKeyValueRow({
-              rowTitle: '数据源',
-              rowValue: this.modeLabel(),
-              isDark: this.focus.isDarkTheme()
-            })
-          }
-
-          if (this.prefs.developerModeUnlocked || this.focus.isDemoMode) {
-            SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
-              SettingsNavItemRow({
-                rowTitle: '开发者选项',
-                rowValue: this.focus.debugOverlayVisible ? '浮窗已开' : '',
-                isDark: this.focus.isDarkTheme(),
-                onTap: (): void => {
-                  this.openSubpage('developer');
-                }
-              })
-            }
-          }
-        }
-        .width('100%')
-        .padding({
-          left: KimiSpacing.MD,
-          right: KimiSpacing.MD,
-          top: KimiSpacing.SM,
-          bottom: this.bottomReserveVp
         })
       }
-      .width('100%')
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .align(Alignment.Top)
+
+      this.renderUpdateCheck()
+
+      SettingsGroupedCard({
+        groupTitle: '问题反馈',
+        isDark: this.focus.isDarkTheme(),
+        isModalMode: this.isModalMode
+      }) {
+        SettingsNavItemRow({
+          rowTitle: '问题反馈与诊断报告',
+          rowValue: '填写说明或导出诊断',
+          isDark: this.focus.isDarkTheme(),
+          onTap: (): void => {
+            this.openSubpage('feedback');
+          }
+        })
+      }
+
+      this.renderLegalAndPrivacyCard()
+
+      SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
+        SettingsKeyValueRow({
+          rowTitle: '系统接口',
+          rowValue: `HarmonyOS API ${this.capabilityReport.sdkApiVersion}`,
+          isDark: this.focus.isDarkTheme(),
+          monospace: true
+        })
+        SettingsRowDivider({ isDark: this.focus.isDarkTheme() })
+        SettingsKeyValueRow({
+          rowTitle: '协议基线',
+          rowValue: `Desktop ${this.caps.serverVersion}`,
+          isDark: this.focus.isDarkTheme(),
+          monospace: true
+        })
+        SettingsRowDivider({ isDark: this.focus.isDarkTheme() })
+        SettingsKeyValueRow({
+          rowTitle: '数据源',
+          rowValue: dataSourceModeLabel(this.focus.activeDataSourceMode),
+          isDark: this.focus.isDarkTheme()
+        })
+      }
+
+      if (this.prefs.developerModeUnlocked || this.focus.isDemoMode) {
+        SettingsGroupedCard({ isDark: this.focus.isDarkTheme(), isModalMode: this.isModalMode }) {
+          SettingsNavItemRow({
+            rowTitle: '开发者选项',
+            rowValue: this.focus.debugOverlayVisible ? '浮窗已开' : '',
+            isDark: this.focus.isDarkTheme(),
+            onTap: (): void => {
+              this.openSubpage('developer');
+            }
+          })
+        }
+      }
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette().canvasBg)
   }
 }

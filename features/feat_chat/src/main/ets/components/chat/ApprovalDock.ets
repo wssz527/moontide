@@ -17,6 +17,7 @@ import {
   DataSourceProvider,
   InteractionState,
   PlanReviewOption,
+  QuestionItem,
   RemoteSourceSnapshot
 } from '@kimi/core_network';
 import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
@@ -29,10 +30,8 @@ import {
   planReviewApprovalOptions,
   resolveInteractionSubmitFailure
 } from '../../models/ChatInteractionModels';
+import { computeApprovalDockMaxHeight, isSoftKeyboardCompressed } from '../../models/ChatSlashSkillModels';
 import { resolveApprovalRisk } from '../../state/ChatStreamController';
-
-const DOCK_MAX_HEIGHT_COMPACT_VP: number = 232;
-const DOCK_MAX_HEIGHT_REGULAR_VP: number = 380;
 
 @ComponentV2
 export struct ApprovalDock {
@@ -46,6 +45,9 @@ export struct ApprovalDock {
   @Param materialTier: MaterialTier = MaterialTier.EXQUISITE;
   @Param leftHandComfort: boolean = false;
   @Param compactHeight: boolean = false;
+  @Param stageHeightVp: number = 0;
+  @Param windowHeightVp: number = 0;
+  @Param topReserveVp: number = 0;
   @Param focusedInteractionId: string = '';
   @Param focusSeq: number = 0;
   @Param writeEnabled: boolean = true;
@@ -69,20 +71,13 @@ export struct ApprovalDock {
     this.currentApprovalId = this.primaryApprovalId();
   }
 
-  @Monitor('focusedInteractionId', 'focusSeq')
-  onInteractionFocused(): void {
-    this.scroller.scrollEdge(Edge.Top);
-    this.onApprovalsChanged();
-  }
-
-  @Monitor('sessionId', 'hostId')
-  onSessionChanged(): void {
-    this.resetInteractionState();
-  }
-
-  @Monitor('approvals')
-  onApprovalsChanged(): void {
-    if (this.primaryApprovalId() !== this.currentApprovalId) {
+  @Monitor('focusedInteractionId', 'focusSeq', 'sessionId', 'hostId', 'approvals')
+  onApprovalTargetChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('focusedInteractionId') || monitor.dirty.includes('focusSeq')) {
+      this.scroller.scrollEdge(Edge.Top);
+    }
+    if (monitor.dirty.includes('sessionId') || monitor.dirty.includes('hostId') ||
+      this.primaryApprovalId() !== this.currentApprovalId) {
       this.resetInteractionState();
     }
   }
@@ -111,28 +106,48 @@ export struct ApprovalDock {
     return getKimiPalette(this.isDark);
   }
 
-  private supportedApprovals(): InteractionState[] {
+  @Computed
+  get computedSupportedApprovals(): InteractionState[] {
     return this.approvals.filter((item: InteractionState) => item.kind === 'approval' && item.isSupported);
   }
 
-  private supportedQuestions(): InteractionState[] {
+  @Computed
+  get computedSupportedQuestions(): InteractionState[] {
     return this.questions.filter((item: InteractionState) => item.kind === 'question' && item.isSupported);
   }
 
-  private primaryApproval(): InteractionState | undefined {
-    const valid: InteractionState[] = this.supportedApprovals();
+  @Computed
+  get computedPrimaryApproval(): InteractionState | undefined {
+    const valid: InteractionState[] = this.computedSupportedApprovals;
     return valid.find((item: InteractionState) => item.interactionId === this.focusedInteractionId) ??
       valid[0];
+  }
+
+  @Computed
+  get computedPrimaryQuestion(): InteractionState | undefined {
+    const valid: InteractionState[] = this.computedSupportedQuestions;
+    return valid.find((item: InteractionState) => item.interactionId === this.focusedInteractionId) ??
+      valid[0];
+  }
+
+  private supportedApprovals(): InteractionState[] {
+    return this.computedSupportedApprovals;
+  }
+
+  private supportedQuestions(): InteractionState[] {
+    return this.computedSupportedQuestions;
+  }
+
+  private primaryApproval(): InteractionState | undefined {
+    return this.computedPrimaryApproval;
   }
 
   private primaryApprovalId(): string {
-    return this.primaryApproval()?.interactionId ?? '';
+    return this.computedPrimaryApproval?.interactionId ?? '';
   }
 
   private primaryQuestion(): InteractionState | undefined {
-    const valid: InteractionState[] = this.supportedQuestions();
-    return valid.find((item: InteractionState) => item.interactionId === this.focusedInteractionId) ??
-      valid[0];
+    return this.computedPrimaryQuestion;
   }
 
   private questionIsFocused(): boolean {
@@ -217,8 +232,41 @@ export struct ApprovalDock {
     return this.writeEnabled && !this.submitting && !this.decisionSent;
   }
 
+  private isKeyboardCompressed(): boolean {
+    return isSoftKeyboardCompressed(this.stageHeightVp, this.windowHeightVp);
+  }
+
+  private hasFeedbackOrCustomInput(): boolean {
+    if (this.feedbackOpen) {
+      return true;
+    }
+    const questions: QuestionItem[] | undefined = this.primaryQuestion()?.questionRequest?.questions;
+    if (questions === undefined) {
+      return false;
+    }
+    return questions.some((item: QuestionItem) => item.allowOther === true);
+  }
+
   private dockMaxHeight(): number {
-    return this.compactHeight ? DOCK_MAX_HEIGHT_COMPACT_VP : DOCK_MAX_HEIGHT_REGULAR_VP;
+    return computeApprovalDockMaxHeight(
+      this.stageHeightVp,
+      this.windowHeightVp,
+      this.topReserveVp,
+      this.compactHeight,
+      this.hasFeedbackOrCustomInput()
+    );
+  }
+
+  private pinPlanReviewActionsOutsideScroll(): boolean {
+    return this.isPlanReview() && !this.isKeyboardCompressed();
+  }
+
+  private dockScrollMaxHeight(): number {
+    const total: number = this.dockMaxHeight();
+    if (!this.pinPlanReviewActionsOutsideScroll()) {
+      return total;
+    }
+    return Math.max(64, total - (this.feedbackOpen ? 108 : 52));
   }
 
   private async respond(decision: 'approved' | 'rejected', scope?: ApprovalScope): Promise<void> {
@@ -465,7 +513,7 @@ export struct ApprovalDock {
         })
       }
 
-      if (!this.isPlanReview()) {
+      if (!this.pinPlanReviewActionsOutsideScroll()) {
         this.renderApprovalActions()
       }
     }
@@ -524,6 +572,7 @@ export struct ApprovalDock {
         compactHeight: this.compactHeight,
         embedded: true,
         highlighted: this.questionIsFocused(),
+        scrollMaxHeight: this.dockScrollMaxHeight(),
         writeEnabled: this.writeEnabled,
         writeDisabledReason: this.writeDisabledReason,
         onInteractionEnded: this.onInteractionEnded
@@ -550,7 +599,7 @@ export struct ApprovalDock {
           .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .constraintSize({ maxHeight: this.dockMaxHeight() - (this.isPlanReview() ? (this.feedbackOpen ? 108 : 52) : 0) })
+        .constraintSize({ maxHeight: this.dockScrollMaxHeight() })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.TopStart)
@@ -559,7 +608,7 @@ export struct ApprovalDock {
             this.scroller.scrollEdge(Edge.Top);
           }
         })
-        if (this.isPlanReview()) {
+        if (this.pinPlanReviewActionsOutsideScroll()) {
           this.renderApprovalActions()
         }
       }

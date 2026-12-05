@@ -12,10 +12,6 @@ export type TurnFileChangeStatus = 'added' | 'modified' | 'deleted';
 
 export type TurnFileHistoryPhase = 'before' | 'after';
 
-export type TerminalMode = 'task_stream' | 'interactive_pty';
-
-export type BrowserViewportPreset = 'mobile' | 'desktop';
-
 export interface FsEntry {
   path: string;
   name: string;
@@ -78,10 +74,6 @@ export interface FsSearchRequest {
   includeGlobs?: string[];
   excludeGlobs?: string[];
   followGitignore?: boolean;
-}
-
-export interface FsSuggestRequest extends FsSearchRequest {
-  showHidden?: boolean;
 }
 
 export interface FsSearchHit {
@@ -207,54 +199,4 @@ export interface TurnFileHistoryContent {
   version: number;
   content?: string;
   binary?: boolean;
-}
-
-export interface TerminalSessionSnapshot {
-  mode: TerminalMode;
-  activeTaskId: string;
-  activeCommand: string;
-  isRunning: boolean;
-  outputText: string;
-  outputOffset: number;
-}
-
-export interface BrowserElementAnnotation {
-  id: string;
-  selector: string;
-  tagName: string;
-  label: string;
-  note: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface BrowserHistoryItem {
-  url: string;
-  title: string;
-  visitedAt: string;
-}
-
-export interface BrowserDownloadItem {
-  id: string;
-  fileName: string;
-  url: string;
-  sizeBytes: number;
-  status: 'in_progress' | 'completed' | 'failed';
-  completedAt?: string;
-}
-
-@ObservedV2
-export class BrowserTabState {
-  @Trace url: string = '';
-  @Trace title: string = '';
-  @Trace isLoading: boolean = false;
-  @Trace canGoBack: boolean = false;
-  @Trace canGoForward: boolean = false;
-  @Trace viewport: BrowserViewportPreset = 'desktop';
-  @Trace manualTakeover: boolean = false;
-  @Trace annotations: BrowserElementAnnotation[] = [];
-  @Trace history: BrowserHistoryItem[] = [];
-  @Trace downloads: BrowserDownloadItem[] = [];
 }

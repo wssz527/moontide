@@ -22,10 +22,12 @@ export {
   buildTurnRows,
   collectSessionContextImages,
   extractMentionPaths,
-  isDiffToolName,
-  isFileToolName,
   resolveSessionImageGallery
 } from './src/main/ets/models/ChatRowModels';
+export {
+  isDiffToolName,
+  isFileToolName
+} from './src/main/ets/models/ChatToolPresentation';
 
 export {
   ChatContextImageItem,
@@ -111,6 +113,7 @@ export {
   fileBaseName,
   findModelOption,
   findSwitchRule,
+  isVisibleRemotePrompt,
   permissionModeLabel,
   promoteEffortForModel,
   promptPreview,

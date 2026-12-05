@@ -100,8 +100,10 @@ export type QuestionAnswerValue =
   | QuestionMultiWithOtherAnswer
   | QuestionSkippedAnswer;
 
+export type QuestionResponseAnswer = QuestionAnswerValue | string | true;
+
 export interface QuestionResponseRecord {
-  answers: Record<string, QuestionAnswerValue>;
+  answers: Record<string, QuestionResponseAnswer>;
   method?: QuestionAnswerMethod;
 }
 

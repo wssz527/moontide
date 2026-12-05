@@ -78,6 +78,8 @@ import {
   thinkingEffortLabel
 } from '../../models/ChatComposerModels';
 import {
+  computeComposerSheetMaxHeight,
+  computeSlashOverlayScrollMaxHeight,
   extractActiveSlashQuery,
   KEYCODE_DPAD_DOWN,
   KEYCODE_DPAD_UP,
@@ -168,6 +170,8 @@ export struct ComposerCapsule {
   @Param isDark: boolean = false;
   @Param materialTier: MaterialTier = MaterialTier.EXQUISITE;
   @Param compactHeight: boolean = false;
+  @Param stageHeightVp: number = 0;
+  @Param topReserveVp: number = 0;
   @Param streaming: boolean = false;
   @Param contextPercent: number = 0;
   @Param seedSeq: number = 0;
@@ -181,6 +185,7 @@ export struct ComposerCapsule {
   @Param onStopRequested?: () => void = undefined;
   @Param onPromptSubmitted?: () => void = undefined;
   @Param onCompactionRequested?: () => void = undefined;
+  @Param onSlashOverlayChanged?: (visible: boolean) => void = undefined;
 
   @Local private text: string = '';
   @Local private chips: ComposerChip[] = [];
@@ -266,6 +271,7 @@ export struct ComposerCapsule {
   private observedCompletedTurnSeq: number = 0;
   private currentDraftKey: string = '';
   private readonly draftOwnerId: number = nextComposerDraftOwnerId();
+  private lastReportedSlashVisible: boolean = false;
   private disposed: boolean = false;
 
   aboutToAppear(): void {
@@ -287,6 +293,20 @@ export struct ComposerCapsule {
     this.refreshChannelReadiness();
     this.loadCatalog(this.activeSessionId);
     void this.syncActiveThinkingSpec(this.runtime.model);
+    this.syncSlashOverlayVisibility();
+  }
+
+  @Monitor('text', 'panel', 'slashDismissedForText')
+  onSlashOverlayTriggerChanged(): void {
+    this.syncSlashOverlayVisibility();
+  }
+
+  private syncSlashOverlayVisibility(): void {
+    const visible: boolean = this.isSlashOverlayVisible();
+    if (visible !== this.lastReportedSlashVisible) {
+      this.lastReportedSlashVisible = visible;
+      this.onSlashOverlayChanged?.(visible);
+    }
   }
 
   @Monitor('focus.realtimeChannelRevision')
@@ -360,9 +380,14 @@ export struct ComposerCapsule {
   }
 
   // Undo hands the original prompt back to the composer through this sequence bump.
-  @Monitor('seedSeq')
-  onSeedChanged(): void {
-    this.absorbSeed();
+  @Monitor('seedSeq', 'queuedDraft')
+  onExternalDraftChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('seedSeq')) {
+      this.absorbSeed();
+    }
+    if (monitor.dirty.includes('queuedDraft')) {
+      this.restoreQueuedDraft();
+    }
   }
 
   private absorbSeed(): void {
@@ -372,11 +397,6 @@ export struct ComposerCapsule {
     this.text = this.seedText;
     this.persistSessionDraft(this.currentDraftKey);
     this.notice = '';
-  }
-
-  @Monitor('queuedDraft')
-  onQueuedDraftChanged(): void {
-    this.restoreQueuedDraft();
   }
 
   private restoreQueuedDraft(): void {
@@ -422,6 +442,10 @@ export struct ComposerCapsule {
       this.uploadSources.clear();
     }
     this.disposed = true;
+    if (this.lastReportedSlashVisible) {
+      this.lastReportedSlashVisible = false;
+      this.onSlashOverlayChanged?.(false);
+    }
     this.sendSeq += 1;
     this.attachmentSeq += 1;
     this.catalogSeq += 1;
@@ -437,14 +461,14 @@ export struct ComposerCapsule {
     }
   }
 
-  @Monitor('focus.pendingMentionSeq')
-  onMentionSeqChanged(): void {
-    this.absorbPendingMention();
-  }
-
-  @Monitor('focus.pendingQuoteSeq')
-  onQuoteSeqChanged(): void {
-    this.absorbPendingQuote();
+  @Monitor('focus.pendingMentionSeq', 'focus.pendingQuoteSeq')
+  onComposerInjectionChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('focus.pendingMentionSeq')) {
+      this.absorbPendingMention();
+    }
+    if (monitor.dirty.includes('focus.pendingQuoteSeq')) {
+      this.absorbPendingQuote();
+    }
   }
 
   // A model catalog or provider switch in settings invalidates the cached option list and the
@@ -1557,19 +1581,17 @@ export struct ComposerCapsule {
     this.persistSessionDraft(this.currentDraftKey);
   }
 
-  private activeSlashMatch(): SlashQueryMatch {
+  @Computed
+  get computedSlashMatch(): SlashQueryMatch {
     if (this.panel !== 'closed' || this.slashDismissedForText === this.text) {
       return { active: false, query: '', startIndex: -1, endIndex: -1 };
     }
     return extractActiveSlashQuery(this.text);
   }
 
-  private isSlashOverlayVisible(): boolean {
-    return this.activeSlashMatch().active;
-  }
-
-  private slashSuggestions(): RankedSkillSuggestion[] {
-    const match: SlashQueryMatch = this.activeSlashMatch();
+  @Computed
+  get computedSlashSuggestions(): RankedSkillSuggestion[] {
+    const match: SlashQueryMatch = this.computedSlashMatch;
     if (!match.active) {
       return [];
     }
@@ -1579,6 +1601,28 @@ export struct ComposerCapsule {
       this.preferences.recentSkillIds,
       SLASH_SKILL_SUGGESTION_LIMIT
     );
+  }
+
+  private activeSlashMatch(): SlashQueryMatch {
+    return this.computedSlashMatch;
+  }
+
+  private isSlashOverlayVisible(): boolean {
+    return this.computedSlashMatch.active;
+  }
+
+  private slashOverlayScrollMaxHeight(): number {
+    const hasTopChips: boolean = this.modeChips().length > 0 || this.chips.length > 0 || this.quoteRefs.length > 0;
+    return computeSlashOverlayScrollMaxHeight(
+      this.stageHeightVp,
+      this.topReserveVp,
+      this.compactHeight,
+      hasTopChips
+    );
+  }
+
+  private slashSuggestions(): RankedSkillSuggestion[] {
+    return this.computedSlashSuggestions;
   }
 
   private openAddPanelForSkillSearch(query: string): void {
@@ -1621,7 +1665,7 @@ export struct ComposerCapsule {
   }
 
   private shortPanelMaxHeight(popover: boolean): number {
-    return Math.floor(this.bp.heightVp * (popover ? 0.66 : 0.86));
+    return computeComposerSheetMaxHeight(this.stageHeightVp, this.bp.heightVp, popover);
   }
 
   private setPanel(next: ComposerPanel): void {
@@ -3233,7 +3277,7 @@ export struct ComposerCapsule {
           .width('100%')
         }
         .width('100%')
-        .constraintSize({ maxHeight: this.compactHeight ? 168 : 228 })
+        .constraintSize({ maxHeight: this.slashOverlayScrollMaxHeight() })
         .scrollBar(BarState.Auto)
         .align(Alignment.TopStart)
       }

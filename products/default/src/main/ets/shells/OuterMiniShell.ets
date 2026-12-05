@@ -12,9 +12,11 @@ import {
   ConnectionHealthListener,
   ConnectionHealthState,
   DataSourceProvider,
+  describeChannelReadiness,
   getWorkspaceFocusStore,
   InteractionState,
   IRemoteDataSource,
+  matchesSourceHost,
   MockDebugScenario,
   QuestionAnswerValue,
   QuestionItem,
@@ -29,23 +31,6 @@ import {
 import { shellSessionTitle, syncWindowSystemBarTheme } from './ShellControls';
 
 const MAX_OPTION_BUTTONS: number = 3;
-
-function describeMiniChannelReason(readiness: RealtimeChannelReadiness): string {
-  if (readiness.canWrite) {
-    return '';
-  }
-  const reason: string = readiness.reason !== undefined ? readiness.reason.trim() : '';
-  if (reason.length > 0 && !/^[A-Z0-9_.:/\-\s]+$/.test(reason)) {
-    return reason;
-  }
-  if (readiness.state === 'connecting') {
-    return '实时通道正在连接，请稍候';
-  }
-  if (readiness.state === 'unsupported') {
-    return '当前主机暂不支持实时操作';
-  }
-  return '当前主机实时通道未就绪，暂不可操作';
-}
 
 class MiniWsBridge implements WsEventListener {
   private readonly handler: (frame: WsServerFrame, sourceHostId?: string) => void;
@@ -82,6 +67,8 @@ export struct OuterMiniShell {
   @Local private questionLoading: boolean = false;
   @Local private questionLoadedInteractionId: string = '';
   @Local private decisionNotice: string = '';
+  @Local private wakeProbeInProgress: boolean = false;
+  @Local private wakeProbeNotice: string = '';
   @Local private channelCanWrite: boolean = true;
   @Local private channelBlockReason: string = '';
 
@@ -89,7 +76,9 @@ export struct OuterMiniShell {
   private healthBridge: MiniHealthBridge | undefined = undefined;
   private boundDataSource: IRemoteDataSource | undefined = undefined;
   private disposed: boolean = false;
+  private wakeProbeSeq: number = 0;
   private questionLoadSeq: number = 0;
+  private questionRevision: number = 0;
   private questionSource?: RemoteSourceSnapshot;
   private armedHighRiskSource?: RemoteSourceSnapshot;
 
@@ -100,10 +89,20 @@ export struct OuterMiniShell {
     this.boundDataSource = ds;
     this.refreshChannelReadiness();
     const wsBridge: MiniWsBridge = new MiniWsBridge((frame: WsServerFrame, sourceHostId?: string): void => {
-      if (sourceHostId !== undefined && sourceHostId !== this.focus.activeHostId) {
+      if (!matchesSourceHost(sourceHostId, this.focus.activeHostId)) {
         return;
       }
       if (frame.type === 'interaction') {
+        if (frame.sessionId === this.focus.activeSessionId &&
+          frame.interaction.interactionId === this.questionLoadedInteractionId &&
+          frame.interaction.status !== 'pending') {
+          this.questionRevision += 1;
+          this.questionLoadSeq += 1;
+          this.question = undefined;
+          this.questionSource = undefined;
+          this.questionLoadedInteractionId = '';
+          return;
+        }
         void this.loadQuestion();
       }
     });
@@ -120,6 +119,8 @@ export struct OuterMiniShell {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.resetWakeProbe();
+    this.questionRevision += 1;
     this.questionLoadSeq += 1;
     const ds: IRemoteDataSource = this.boundDataSource !== undefined
       ? this.boundDataSource
@@ -135,34 +136,50 @@ export struct OuterMiniShell {
     this.boundDataSource = undefined;
   }
 
-  @Monitor('focus.pendingApprovalInteractionId')
-  onPendingApprovalChanged(): void {
-    this.armedHighRiskId = '';
-    this.armedHighRiskSource = undefined;
-    this.decisionNotice = '';
-  }
-
-  @Monitor('focus.pendingQuestionInteractionId')
-  onPendingQuestionChanged(): void {
-    this.decisionNotice = '';
-    void this.loadQuestion();
-  }
-
-  @Monitor('focus.realtimeChannelRevision')
-  onRealtimeChannelChanged(): void {
-    this.refreshChannelReadiness();
-  }
-
-  @Monitor('focus.activeSessionId', 'focus.activeHostId', 'focus.activeDeviceId', 'focus.lastScenarioEventSeq')
-  onSessionChanged(): void {
-    this.armedHighRiskId = '';
-    this.armedHighRiskSource = undefined;
-    this.questionSource = undefined;
-    this.question = undefined;
-    this.questionLoadedInteractionId = '';
-    this.decisionNotice = '';
-    this.refreshChannelReadiness();
-    void this.loadQuestion();
+  @Monitor(
+    'focus.pendingApprovalInteractionId',
+    'focus.pendingQuestionInteractionId',
+    'focus.realtimeChannelRevision',
+    'focus.activeSessionId',
+    'focus.activeHostId',
+    'focus.activeDeviceId',
+    'focus.connectionHealth',
+    'focus.lastScenarioEventSeq'
+  )
+  onFocusStateChanged(monitor: IMonitor): void {
+    const sessionChanged: boolean = monitor.dirty.includes('focus.activeSessionId') ||
+      monitor.dirty.includes('focus.activeHostId') ||
+      monitor.dirty.includes('focus.activeDeviceId') ||
+      monitor.dirty.includes('focus.lastScenarioEventSeq');
+    if (sessionChanged) {
+      this.armedHighRiskId = '';
+      this.armedHighRiskSource = undefined;
+      this.questionRevision += 1;
+      this.questionSource = undefined;
+      this.question = undefined;
+      this.questionLoadedInteractionId = '';
+      this.decisionNotice = '';
+      this.resetWakeProbe();
+      this.refreshChannelReadiness();
+      void this.loadQuestion();
+      return;
+    }
+    if (monitor.dirty.includes('focus.connectionHealth') && this.focus.connectionHealth === ConnectionHealthState.ONLINE) {
+      this.resetWakeProbe();
+    }
+    if (monitor.dirty.includes('focus.pendingApprovalInteractionId')) {
+      this.armedHighRiskId = '';
+      this.armedHighRiskSource = undefined;
+      this.decisionNotice = '';
+    }
+    if (monitor.dirty.includes('focus.realtimeChannelRevision')) {
+      this.refreshChannelReadiness();
+    }
+    if (monitor.dirty.includes('focus.pendingQuestionInteractionId')) {
+      this.questionRevision += 1;
+      this.decisionNotice = '';
+      void this.loadQuestion();
+    }
   }
 
   private refreshChannelReadiness(): void {
@@ -177,7 +194,7 @@ export struct OuterMiniShell {
       : DataSourceProvider.getActiveDataSource();
     const readiness: RealtimeChannelReadiness = ds.getRealtimeChannelReadiness(deviceId, this.focus.activeHostId);
     this.channelCanWrite = readiness.canWrite;
-    this.channelBlockReason = describeMiniChannelReason(readiness);
+    this.channelBlockReason = describeChannelReadiness(readiness);
     if (!this.channelCanWrite) {
       this.armedHighRiskId = '';
       this.armedHighRiskSource = undefined;
@@ -249,6 +266,7 @@ export struct OuterMiniShell {
 
   private async loadQuestion(): Promise<void> {
     const seq: number = ++this.questionLoadSeq;
+    const revision: number = this.questionRevision;
     if (this.disposed || !this.focus.hasPendingQuestion()) {
       this.question = undefined;
       this.questionSource = undefined;
@@ -268,7 +286,8 @@ export struct OuterMiniShell {
     this.questionSource = undefined;
     this.questionLoading = true;
     const current = (): boolean => !this.disposed && this.questionLoadSeq === seq &&
-      interactionId === this.focus.pendingQuestionInteractionId && DataSourceProvider.isRemoteSourceCurrent(source);
+      this.questionRevision === revision && interactionId === this.focus.pendingQuestionInteractionId &&
+      DataSourceProvider.isRemoteSourceCurrent(source);
     try {
       const pending: InteractionState[] = await source.source.listPendingInteractions(source.sessionId, source.hostId);
       if (!current()) {
@@ -376,6 +395,11 @@ export struct OuterMiniShell {
         method: 'click'
       }, source.hostId);
       if (!this.disposed && DataSourceProvider.isRemoteSourceCurrent(source)) {
+        this.questionRevision += 1;
+        this.questionLoadSeq += 1;
+        this.question = undefined;
+        this.questionSource = undefined;
+        this.questionLoadedInteractionId = '';
         this.decisionNotice = `已选择「${option.label}」。`;
       }
     } catch (_err) {
@@ -387,23 +411,39 @@ export struct OuterMiniShell {
     }
   }
 
+  private resetWakeProbe(): void {
+    this.wakeProbeSeq += 1;
+    this.wakeProbeInProgress = false;
+    this.wakeProbeNotice = '';
+  }
+
   private async handleWakeProbe(): Promise<void> {
-    if (this.submitting) {
+    if (this.submitting || this.wakeProbeInProgress) {
       return;
     }
-    this.submitting = true;
+    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource();
+    const seq: number = ++this.wakeProbeSeq;
+    this.wakeProbeInProgress = true;
+    this.wakeProbeNotice = '';
+    let awake: boolean;
     try {
       if (this.focus.isDemoMode) {
         const demo = DataSourceProvider.getDemoDataSource();
         await demo.applyScenario(MockDebugScenario.NORMAL_STREAMING);
+        awake = true;
       } else {
-        const ds: IRemoteDataSource = DataSourceProvider.getActiveDataSource();
-        await ds.checkHealth();
+        awake = await source.source.checkHealth('');
       }
-    } finally {
-      if (!this.disposed) {
-        this.submitting = false;
-      }
+    } catch (_err) {
+      awake = false;
+    }
+    if (this.disposed || seq !== this.wakeProbeSeq) {
+      return;
+    }
+    this.wakeProbeInProgress = false;
+    if (!awake && this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING &&
+      DataSourceProvider.isRemoteSourceCurrent(source)) {
+      this.wakeProbeNotice = '暂未连上电脑，请唤醒后重试。';
     }
   }
 
@@ -594,7 +634,7 @@ export struct OuterMiniShell {
         .borderRadius(KimiRadius.LG)
         .backgroundColor(this.palette().surfaceSubtle)
       } else if (this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING) {
-        Column() {
+        Column({ space: KimiSpacing.XS }) {
           StatusPlaceholderCard({
             title: '电脑休眠中 (504)',
             description: this.focus.connectionHealthReason.length > 0
@@ -602,11 +642,18 @@ export struct OuterMiniShell {
               : '唤醒宿主机后自动恢复连接，也可手动立即探活。',
             tone: 'sleeping_504',
             isDark: this.focus.isDarkTheme(),
-            actionLabel: '重新探活',
+            actionLabel: this.wakeProbeInProgress ? '正在探活…' : '重新探活',
             onAction: () => {
               void this.handleWakeProbe();
             }
           })
+          if (this.wakeProbeNotice.length > 0) {
+            Text(this.wakeProbeNotice)
+              .fontSize(KimiTypography.CAPTION)
+              .fontColor(this.palette().textSecondary)
+              .textAlign(TextAlign.Center)
+              .maxLines(1)
+          }
         }
         .width('100%')
         .layoutWeight(1)

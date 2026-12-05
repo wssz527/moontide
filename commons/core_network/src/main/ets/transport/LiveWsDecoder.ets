@@ -46,7 +46,7 @@ import {
   WsTurnUpdatedFrame,
   WsWorkspaceGlobalEvent
 } from '../models/WsProtocolFrames';
-import { SshHostItem } from '../models/WorkspaceAndSessionModels';
+import { SessionSummary, SshHostItem } from '../models/WorkspaceAndSessionModels';
 import { InteractionState } from '../models/InteractionAndTaskModels';
 import {
   decodeCapabilityInstallProgress,
@@ -92,6 +92,7 @@ import {
   getRawJsonString,
   getString,
   getStringArray,
+  getTimestamp,
   hasKey,
   JsonList,
   JsonMap,
@@ -483,11 +484,12 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
         chRaw === 'restored' ||
         chRaw === 'deleted'
       ) ? chRaw : 'updated';
+      const session: SessionSummary = decodeSessionSummary(getMap(m, 'session'));
       const frame: WsSessionGlobalEvent = {
         type: 'session',
         change: change,
-        session: decodeSessionSummary(getMap(m, 'session')),
-        eventCreatedAt: getString(m, 'event_created_at') || getString(getMap(m, 'session'), 'updated_at')
+        session: session,
+        eventCreatedAt: getTimestamp(m, 'event_created_at') || session.updatedAt
       };
       return frame;
     }
@@ -571,10 +573,12 @@ export function decodeWsFrame(m: JsonMap | undefined): WsServerFrame | undefined
       const tasks: TaskState[] = [];
       for (const raw of rawTasks as JsonList) {
         const task: TaskState = decodeTaskState(raw, sessionId, agentId);
-        if (task.taskId.length === 0) {
-          return undefined;
+        if (task.taskId.length > 0) {
+          tasks.push(task);
         }
-        tasks.push(task);
+      }
+      if (rawTasks.length > 0 && tasks.length === 0) {
+        return undefined;
       }
       const frame: WsTaskListFrame = {
         type: 'task.list',

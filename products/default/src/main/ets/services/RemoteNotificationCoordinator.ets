@@ -1009,19 +1009,9 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
     const generation: number = this.targetGeneration;
     const connection: number = this.connectionRevision;
     const revision: number = state.interactionRevision;
-    const activityRevision: number = state.activityRevision;
     const hostId: string = state.hostId;
     try {
       const interactions: InteractionState[] = await this.ds.listPendingInteractions(sessionId, hostId);
-      if (interactions.length === 0 && this.isCurrentTarget(generation) && this.connectionRevision === connection &&
-        this.sessions.get(sessionId) === state && state.hostId === hostId) {
-        this.clearSessionInteractions(sessionId);
-        if (state.activity === 'idle') {
-          state.idlePendingConfirmed = true;
-          this.settleActivity(sessionId, state);
-        }
-        this.refreshPresentations();
-      }
       if (!this.isCurrentTarget(generation) || this.connectionRevision !== connection ||
         this.sessions.get(sessionId) !== state || state.hostId !== hostId || state.interactionRevision !== revision) {
         return;
@@ -1045,7 +1035,15 @@ export class RemoteNotificationCoordinator implements WsEventListener, Connectio
         this.settleActivity(sessionId, state);
       }
       this.refreshPresentations();
-    } catch (_error) {
+    } catch (error) {
+      if (error instanceof RemoteApiError && error.bizCode === RemoteErrorCode.CAPABILITY_UNSUPPORTED &&
+        this.isCurrentTarget(generation) && this.connectionRevision === connection &&
+        this.sessions.get(sessionId) === state && state.hostId === hostId &&
+        state.interactionRevision === revision && state.activity === 'idle' && !this.hasPending(sessionId)) {
+        state.idlePendingConfirmed = true;
+        this.settleActivity(sessionId, state);
+        this.refreshPresentations();
+      }
     }
   }
 

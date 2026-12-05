@@ -12,8 +12,12 @@ import {
   SshHostItem,
   SshHostStatus,
   TurnOutcome,
-  WorkspaceItem
+  WorkspaceItem,
+  relayRegionHost,
+  relayRegionLabel
 } from '@kimi/core_network';
+
+export { relayRegionHost, relayRegionLabel };
 
 export type DeviceTone = 'online' | 'sleeping' | 'deactivated' | 'offline';
 
@@ -135,14 +139,6 @@ export function nextPinnedWorkspaceIds(
 const DEMO_DEVICE_IDS: string[] = ['demo-macbook-pro-m4', 'demo-studio-m2-ultra'];
 const ACTIVE_SCOPE: string = 'a';
 const DONE_SCOPE: string = 'd';
-
-export function relayRegionLabel(region: RelayRegion): string {
-  return region === 'global' ? '海外' : '国内';
-}
-
-export function relayRegionHost(region: RelayRegion): string {
-  return region === 'global' ? 'code-rc.kimi.ai' : 'code-rc.kimi.com';
-}
 
 export function isDemoRelayDeviceId(deviceId: string): boolean {
   const trimmed: string = deviceId.trim();

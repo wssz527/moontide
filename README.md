@@ -17,7 +17,7 @@
 2. 按页面提示同意加入测试后，自动跳转华为应用市场 / AppTest 下载安装。
 3. 首次打开无需配对电脑，可直接通过内置的「示例演示电脑」体验完整界面与交互；登录配对后即可连接自己的宿主机电脑。
 
-> 当前源码仓库已更新至 **`v1.0.6`（Build `1000006`）**。若邀请测试通道刚分发上一测试版，待 `v1.0.6` 上传邀请测试通过后，已加入测试群组的用户将通过华为应用市场 / AppTest 自动收到更新提示。
+> 当前源码仓库已更新至 **`v1.0.7`（Build `1000007`）**。若邀请测试通道刚分发上一测试版，待 `v1.0.7` 上传邀请测试通过后，已加入测试群组的用户将通过华为应用市场 / AppTest 自动收到更新提示。
 
 ## 核心特性
 
@@ -72,21 +72,24 @@ hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-
 
 ### 运行单元测试
 
-项目包含 10 套 Node 单元测试（共 413 项用例），覆盖协议编解码、状态机、队列与滚动快照、侧聊保活、工作区回归、Skills 联想、侧栏分页、设置模型、通知与折展监听：
+项目包含 13 套 Node 单元测试（共 466 项用例），覆盖协议编解码、OpenAPI/AsyncAPI 契约模糊测试、流式解析与行更新不变量、状态机、队列与滚动快照、侧聊保活、工作区回归、Skills 联想、侧栏分页、设置模型、通知与折展监听：
 
 ```bash
 export DEVECO_SDK_HOME="/Applications/DevEco-Studio.app/Contents/sdk"
 
 node --test \
   commons/core_network/tests/mock-seed-data.test.mjs \
+  commons/core_network/tests/openapi-asyncapi-fuzz.test.mjs \
   commons/core_network/tests/p1-contracts.test.mjs \
   commons/core_network/tests/remote-requests.test.mjs \
   features/feat_chat/tests/chat-remote-ux.test.cjs \
   features/feat_chat/tests/chat-text-protocol.test.cjs \
+  features/feat_chat/tests/invariants-and-perf.test.cjs \
   features/feat_chat/tests/u1-slash-and-sidechat.test.cjs \
   features/feat_devices/tests/u2-sidebar-pagination.test.mjs \
   features/feat_settings/tests/u2-settings-models.test.mjs \
   features/feat_workspace/tests/workbench-regressions.test.cjs \
+  products/default/tests/notification-state-invariants.test.cjs \
   products/default/tests/remote-notifications.test.cjs
 ```
 

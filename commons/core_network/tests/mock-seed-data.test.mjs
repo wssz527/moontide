@@ -47,7 +47,9 @@ const hooks = registerHooks({
 });
 
 const { MockRemoteDataSource } = await import(new URL('datasource/MockRemoteDataSource.ets', sourceRoot));
-const { DEMO_SESSION_ID } = await import(new URL('datasource/MockSeedData.ets', sourceRoot));
+const {
+  createDemoApprovalInteraction, createDemoPlanInteraction, createDemoQuestionInteraction, createDemoTasks, DEMO_SESSION_ID
+} = await import(new URL('datasource/MockSeedData.ets', sourceRoot));
 const { MOCK_SLOW_TASK_SYNC_DELAY_MS, MockDebugScenario } =
   await import(new URL('datasource/MockDebugScenario.ets', sourceRoot));
 const { extractSmartUiFromTurnItem } = await import(new URL('models/SmartUiModels.ets', sourceRoot));
@@ -135,10 +137,42 @@ test('demo projects contain uniquely identified and selectable sessions with mat
   assert.deepEqual(await source.listSessionTasks(session.id), []);
 });
 
+test('demo running tasks start within the past hour on each seed', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const days of [0, 2]) {
+    t.mock.timers.tick(days * 86400000);
+    const tasks = createDemoTasks(DEMO_SESSION_ID);
+    const running = tasks.filter((task) => task.status === 'running');
+    assert.equal(running.length, 2);
+    for (const task of running) {
+      const age = Date.now() - Date.parse(task.startedAt);
+      assert.ok(age >= 0 && age <= 3600000, `${task.taskId} has an age of ${age} ms`);
+    }
+    const completed = tasks.find((task) => task.outcome === 'completed');
+    assert.equal(Date.parse(completed.endedAt) - Date.parse(completed.startedAt), 138000);
+  }
+});
+
+test('demo approvals, plan review and questions expire ten minutes after each seed', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const days of [0, 2]) {
+    t.mock.timers.tick(days * 86400000);
+    const interactions = [
+      createDemoApprovalInteraction(DEMO_SESSION_ID, false),
+      createDemoApprovalInteraction(DEMO_SESSION_ID, true),
+      createDemoPlanInteraction(DEMO_SESSION_ID),
+      createDemoQuestionInteraction(DEMO_SESSION_ID)
+    ];
+    for (const interaction of interactions) {
+      const request = interaction.kind === 'question' ? interaction.questionRequest : interaction.approvalRequest;
+      assert.equal(Date.parse(request.expiresAt) - Date.now(), 600000, interaction.interactionId);
+    }
+  }
+});
+
 test('a new demo side chat is visibly empty while raw history retains the fork boundary', async () => {
   const source = new MockRemoteDataSource();
   const { agentId } = await source.startSideChatBtw(DEMO_SESSION_ID);
-  assert.deepEqual(await source.listSideChatVisibleTurns(DEMO_SESSION_ID, agentId), { turns: [], hasMore: false });
 
   const raw = await source.listAgentTurns(DEMO_SESSION_ID, agentId);
   assert.equal(raw.turns.length, 1);

@@ -45,8 +45,8 @@ import {
   FeedbackSubmitResult,
   submitFeedbackToEndpoint
 } from '../../models/FeedbackSupport';
-import { appFontScaleLabel, colorModeLabel } from '../../models/SettingsUiTypes';
-import { SettingsGroupedCard } from '../common/SettingsNativeRows';
+import { appFontScaleLabel, colorModeLabel, dataSourceModeLabel } from '../../models/SettingsUiTypes';
+import { SettingsBottomActionBar, SettingsGroupedCard } from '../common/SettingsNativeRows';
 
 @ComponentV2
 export struct FeedbackSubpage {
@@ -81,21 +81,13 @@ export struct FeedbackSubpage {
     this.visible = false;
   }
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
   }
 
-  private modeLabel(): string {
-    if (this.focus.activeDataSourceMode === 'live_relay') {
-      return '公网中转';
-    }
-    if (this.focus.activeDataSourceMode === 'live_local') {
-      return '局域网直连';
-    }
-    return '示例演示';
-  }
-
-  private formFactorLabel(): string {
+  @Computed
+  get formFactorLabel(): string {
     if (this.bp.shellFormFactor === 'outer_mini') {
       return '折叠外屏';
     }
@@ -113,9 +105,9 @@ export struct FeedbackSubpage {
       versionName: this.installedVersion.versionName,
       versionCode: this.installedVersion.versionCode,
       sdkApiVersion: this.capabilityReport.sdkApiVersion,
-      formFactorLabel: this.formFactorLabel(),
+      formFactorLabel: this.formFactorLabel,
       breakpointLabel: this.bp.breakpointLabel,
-      modeLabel: this.modeLabel(),
+      modeLabel: dataSourceModeLabel(this.focus.activeDataSourceMode),
       serverVersion: this.caps.serverVersion,
       connectionHealth: `${this.focus.connectionHealth}`,
       colorModeLabel: colorModeLabel(this.focus.colorModePreference),
@@ -263,12 +255,12 @@ export struct FeedbackSubpage {
                   .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
                   .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().textPrimary)
+                  .fontColor(this.palette.textPrimary)
                   .width('100%')
                 Text('当前版本不会自动上传任何反馈数据。你可以填写现象并导出脱敏诊断报告保存本地，待在线通道启用后也将支持直接提交。')
                   .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
                   .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-                  .fontColor(this.palette().textSecondary)
+                  .fontColor(this.palette.textSecondary)
                   .width('100%')
               }
               .width('100%')
@@ -290,19 +282,19 @@ export struct FeedbackSubpage {
                     .lineHeight(scaleChromeLineHeight(17, this.prefs.appFontScale))
                     .fontWeight(this.feedbackCategory === category ? FontWeight.Medium : FontWeight.Regular)
                     .fontColor(this.feedbackCategory === category
-                      ? this.palette().accentBlue
-                      : this.palette().textSecondary)
+                      ? this.palette.accentBlue
+                      : this.palette.textSecondary)
                     .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                     .margin({ right: 8, bottom: 8 })
                     .borderRadius(KimiRadius.PILL)
                     .backgroundColor(this.feedbackCategory === category
-                      ? this.palette().accentBlueSoft
-                      : this.palette().canvasBg)
+                      ? this.palette.accentBlueSoft
+                      : this.palette.canvasBg)
                     .border({
                       width: 1,
                       color: this.feedbackCategory === category
-                        ? this.palette().accentBlue
-                        : this.palette().borderHairline
+                        ? this.palette.accentBlue
+                        : this.palette.borderHairline
                     })
                     .onClick(() => {
                       this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
@@ -317,11 +309,11 @@ export struct FeedbackSubpage {
                 Text('现象描述或建议')
                   .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().textSecondary)
+                  .fontColor(this.palette.textSecondary)
                   .layoutWeight(1)
                 Text(`${this.feedbackDescription.length} / ${FEEDBACK_MAX_CHARS}`)
                   .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-                  .fontColor(this.palette().textTertiary)
+                  .fontColor(this.palette.textTertiary)
               }
               .width('100%')
 
@@ -330,11 +322,11 @@ export struct FeedbackSubpage {
                 placeholder: '请描述遇到的具体现象、复现步骤或功能建议…'
               })
                 .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
-                .fontColor(this.palette().textPrimary)
-                .placeholderColor(this.palette().textTertiary)
-                .backgroundColor(this.palette().canvasBg)
+                .fontColor(this.palette.textPrimary)
+                .placeholderColor(this.palette.textTertiary)
+                .backgroundColor(this.palette.canvasBg)
                 .borderRadius(KimiRadius.SM)
-                .border({ width: 1, color: this.palette().borderHairline })
+                .border({ width: 1, color: this.palette.borderHairline })
                 .width('100%')
                 .height(124)
                 .maxLength(FEEDBACK_MAX_CHARS)
@@ -363,19 +355,19 @@ export struct FeedbackSubpage {
                     .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
                     .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().textPrimary)
+                    .fontColor(this.palette.textPrimary)
                     .width('100%')
                   Text('导出或提交时附带设备形态、版本与脱敏状态')
                     .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
                     .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-                    .fontColor(this.palette().textTertiary)
+                    .fontColor(this.palette.textTertiary)
                     .width('100%')
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
                 Toggle({ type: ToggleType.Switch, isOn: this.includeDiagnostics })
-                  .selectedColor(this.palette().selectionIndicator)
+                  .selectedColor(this.palette.selectionIndicator)
                   .onChange((isOn: boolean) => {
                     this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
                       this.includeDiagnostics = isOn;
@@ -390,13 +382,13 @@ export struct FeedbackSubpage {
                   .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
                   .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().textPrimary)
+                  .fontColor(this.palette.textPrimary)
                   .width('100%')
                 ForEach(DIAGNOSTIC_INCLUDED_ITEMS, (item: string) => {
                   Text(`· ${item}`)
                     .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
                     .lineHeight(scaleLineHeight(17, this.prefs.appFontScale))
-                    .fontColor(this.palette().textSecondary)
+                    .fontColor(this.palette.textSecondary)
                     .width('100%')
                 }, (item: string) => `inc-${item}`)
               }
@@ -408,13 +400,13 @@ export struct FeedbackSubpage {
                   .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
                   .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().textPrimary)
+                  .fontColor(this.palette.textPrimary)
                   .width('100%')
                 ForEach(DIAGNOSTIC_EXCLUDED_ITEMS, (item: string) => {
                   Text(`· ${item}`)
                     .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
                     .lineHeight(scaleLineHeight(17, this.prefs.appFontScale))
-                    .fontColor(this.palette().textSecondary)
+                    .fontColor(this.palette.textSecondary)
                     .width('100%')
                 }, (item: string) => `exc-${item}`)
               }
@@ -425,10 +417,10 @@ export struct FeedbackSubpage {
                 Row({ space: 4 }) {
                   Text(this.diagnosticsExpanded ? '收起当前附带字段' : '查看当前附带的脱敏字段')
                     .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
-                    .fontColor(this.palette().accentLink)
+                    .fontColor(this.palette.accentLink)
                   SymbolGlyph($r('sys.symbol.chevron_down'))
                     .fontSize(scaleChromeFontSize(12, this.prefs.appFontScale))
-                    .fontColor([this.palette().accentLink])
+                    .fontColor([this.palette.accentLink])
                     .rotate({ angle: this.diagnosticsExpanded ? 180 : 0 })
                     .animation({ curve: MotionCurves.springMicro() })
                 }
@@ -447,15 +439,15 @@ export struct FeedbackSubpage {
                         .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
                         .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
                         .fontFamily('HarmonyOS Sans Mono')
-                        .fontColor(this.palette().textSecondary)
+                        .fontColor(this.palette.textSecondary)
                         .width('100%')
                     }, (line: string, index: number) => `diag-${index}-${line}`)
                   }
                   .width('100%')
                   .padding(KimiSpacing.XS)
                   .borderRadius(KimiRadius.XS)
-                  .backgroundColor(this.palette().canvasBg)
-                  .border({ width: 0.5, color: this.palette().borderHairline })
+                  .backgroundColor(this.palette.canvasBg)
+                  .border({ width: 0.5, color: this.palette.borderHairline })
                   .alignItems(HorizontalAlign.Start)
                 }
               }
@@ -469,7 +461,7 @@ export struct FeedbackSubpage {
             Text(this.statusNotice)
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-              .fontColor(this.statusError ? this.palette().dangerRed : this.palette().successGreen)
+              .fontColor(this.statusError ? this.palette.dangerRed : this.palette.successGreen)
               .width('100%')
               .padding({ left: 4, right: 4 })
           }
@@ -488,75 +480,39 @@ export struct FeedbackSubpage {
       .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
 
-      Row({ space: KimiSpacing.XS }) {
-        if (this.onlineFeedbackEnabled) {
-          Button(this.exportingFeedback ? '正在导出…' : '导出诊断报告')
-            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textPrimary)
-            .backgroundColor(this.palette().surfaceSubtle)
-            .borderRadius(KimiRadius.PILL)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .height(42)
-            .layoutWeight(1)
-            .enabled(!this.exportingFeedback && !this.submittingFeedback)
-            .onClick(() => {
-              void this.exportDiagnosticsReport();
-            })
-
-          Button(this.submittingFeedback ? '正在提交…' : '提交')
-            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().primaryOnBrand)
-            .backgroundColor(this.palette().primaryBrand)
-            .borderRadius(KimiRadius.PILL)
-            .height(42)
-            .layoutWeight(1)
-            .enabled(!this.submittingFeedback)
-            .onClick(() => {
-              void this.submitFeedbackOnline();
-            })
-        } else {
-          Button('复制报告')
-            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().textPrimary)
-            .backgroundColor(this.palette().surfaceSubtle)
-            .borderRadius(KimiRadius.PILL)
-            .border({ width: 1, color: this.palette().borderHairline })
-            .height(42)
-            .layoutWeight(1)
-            .enabled(!this.exportingFeedback)
-            .onClick(() => {
-              void this.copyFeedbackReport();
-            })
-
-          Button(this.exportingFeedback ? '正在导出…' : '导出诊断报告')
-            .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().primaryOnBrand)
-            .backgroundColor(this.palette().primaryBrand)
-            .borderRadius(KimiRadius.PILL)
-            .height(42)
-            .layoutWeight(1)
-            .enabled(!this.exportingFeedback)
-            .onClick(() => {
-              void this.exportDiagnosticsReport();
-            })
+      SettingsBottomActionBar({
+        secondaryLabel: this.onlineFeedbackEnabled
+          ? (this.exportingFeedback ? '正在导出…' : '导出诊断报告')
+          : '复制报告',
+        primaryLabel: this.onlineFeedbackEnabled
+          ? (this.submittingFeedback ? '正在提交…' : '提交')
+          : (this.exportingFeedback ? '正在导出…' : '导出诊断报告'),
+        secondaryEnabled: this.onlineFeedbackEnabled
+          ? (!this.exportingFeedback && !this.submittingFeedback)
+          : !this.exportingFeedback,
+        primaryEnabled: this.onlineFeedbackEnabled
+          ? !this.submittingFeedback
+          : !this.exportingFeedback,
+        isDark: this.focus.isDarkTheme(),
+        bottomReserveVp: this.bottomReserveVp,
+        onSecondary: (): void => {
+          if (this.onlineFeedbackEnabled) {
+            void this.exportDiagnosticsReport();
+          } else {
+            void this.copyFeedbackReport();
+          }
+        },
+        onPrimary: (): void => {
+          if (this.onlineFeedbackEnabled) {
+            void this.submitFeedbackOnline();
+          } else {
+            void this.exportDiagnosticsReport();
+          }
         }
-      }
-      .width('100%')
-      .padding({
-        left: KimiSpacing.MD,
-        right: KimiSpacing.MD,
-        top: KimiSpacing.SM,
-        bottom: Math.max(KimiSpacing.MD, this.bottomReserveVp)
       })
-      .backgroundColor(this.palette().canvasBg)
-      .border({ width: { top: 0.5 }, color: this.palette().borderHairline })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette().canvasBg)
+    .backgroundColor(this.palette.canvasBg)
   }
 }

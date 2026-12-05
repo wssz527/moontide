@@ -74,23 +74,12 @@ export struct SettingsPhonePreferencesSections {
     }
   }
 
-  @Monitor('focus.colorModePreference')
-  onColorModeChanged(): void {
+  @Monitor('focus.colorModePreference', 'focus.smartHoldingHandEnabled', 'focus.edgeFlowLightEnabled',
+    'focus.agentCollapsePolicy')
+  onFocusPreferencesChanged(): void {
     this.prefs.colorModePreference = this.focus.colorModePreference;
-  }
-
-  @Monitor('focus.smartHoldingHandEnabled')
-  onHoldingHandEnabledChanged(): void {
     this.prefs.smartHoldingHandEnabled = this.focus.smartHoldingHandEnabled;
-  }
-
-  @Monitor('focus.edgeFlowLightEnabled')
-  onEdgeFlowLightChanged(): void {
     this.prefs.edgeFlowLightEnabled = this.focus.edgeFlowLightEnabled;
-  }
-
-  @Monitor('focus.agentCollapsePolicy')
-  onCollapsePolicyChanged(): void {
     this.prefs.agentCollapsePolicy = this.focus.agentCollapsePolicy;
   }
 
@@ -112,7 +101,8 @@ export struct SettingsPhonePreferencesSections {
     PersistenceV2.notifyOnError(undefined);
   }
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
   }
 
@@ -243,7 +233,8 @@ export struct SettingsPhonePreferencesSections {
     }
   }
 
-  private notificationPermissionLabel(): string {
+  @Computed
+  get notificationPermissionLabel(): string {
     switch (this.notificationPermission) {
       case 'enabled':
         return '已开启';
@@ -293,10 +284,10 @@ export struct SettingsPhonePreferencesSections {
         Text('用户消息：帮我排查首页在窄屏下的排版问题')
           .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
           .lineHeight(scaleLineHeight(21, this.prefs.appFontScale))
-          .fontColor(this.palette().userBubbleText)
+          .fontColor(this.palette.userBubbleText)
           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
           .borderRadius(KimiRadiusScale.MEDIUM)
-          .backgroundColor(this.palette().userBubbleBg)
+          .backgroundColor(this.palette.userBubbleBg)
           .width('100%')
       }
       .width('100%')
@@ -304,18 +295,18 @@ export struct SettingsPhonePreferencesSections {
       Text('回复正文：已定位到标题换行约束，并给出了最小修复方案。')
         .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
         .lineHeight(scaleLineHeight(21, this.prefs.appFontScale))
-        .fontColor(this.palette().textPrimary)
+        .fontColor(this.palette.textPrimary)
         .width('100%')
 
       Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.folder'))
           .fontSize(scaleChromeFontSize(13, this.prefs.appFontScale))
-          .fontColor([this.palette().textTertiary])
+          .fontColor([this.palette.textTertiary])
           .flexShrink(0)
         Text('侧栏标题：修复移动端列表刷新问题')
           .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
           .lineHeight(scaleChromeLineHeight(17, this.prefs.appFontScale))
-          .fontColor(this.palette().textSecondary)
+          .fontColor(this.palette.textSecondary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -323,14 +314,14 @@ export struct SettingsPhonePreferencesSections {
       .width('100%')
       .padding({ left: 8, right: 8, top: 6, bottom: 6 })
       .borderRadius(KimiRadiusScale.SMALL)
-      .backgroundColor(this.palette().sidebarBg)
+      .backgroundColor(this.palette.sidebarBg)
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 10, bottom: 10 })
     .borderRadius(KimiRadiusScale.SMALL)
-    .backgroundColor(this.palette().canvasBg)
-    .border({ width: 0.5, color: this.palette().borderHairline })
+    .backgroundColor(this.palette.canvasBg)
+    .border({ width: 0.5, color: this.palette.borderHairline })
   }
 
   build() {
@@ -372,12 +363,12 @@ export struct SettingsPhonePreferencesSections {
               .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().textPrimary)
+              .fontColor(this.palette.textPrimary)
               .layoutWeight(1)
             Text(appFontScaleLabel(this.prefs.appFontScale))
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(17, this.prefs.appFontScale))
-              .fontColor(this.palette().textTertiary)
+              .fontColor(this.palette.textTertiary)
           }
           .width('100%')
 
@@ -410,7 +401,7 @@ export struct SettingsPhonePreferencesSections {
         Text('仅在有执行中的会话时亮起')
           .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
           .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-          .fontColor(this.palette().textSecondary)
+          .fontColor(this.palette.textSecondary)
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 12 })
 
@@ -418,13 +409,13 @@ export struct SettingsPhonePreferencesSections {
 
         SettingsKeyValueRow({
           rowTitle: '系统通知权限',
-          rowValue: this.notificationPermissionLabel(),
+          rowValue: this.notificationPermissionLabel,
           isDark: this.focus.isDarkTheme()
         })
         if (this.notificationPermission === 'disabled' || this.notificationPermission === 'unavailable') {
           SettingsNavItemRow({
             rowTitle: this.requestingNotifications ? '正在请求权限…' : '开启系统通知权限',
-            titleTone: this.palette().accentLink,
+            titleTone: this.palette.accentLink,
             isDark: this.focus.isDarkTheme(),
             showArrow: false,
             enabledState: !this.requestingNotifications,
@@ -436,7 +427,7 @@ export struct SettingsPhonePreferencesSections {
             Text(this.notificationHint)
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-              .fontColor(this.palette().textSecondary)
+              .fontColor(this.palette.textSecondary)
               .width('100%')
               .padding({ left: 16, right: 16, bottom: 12 })
           }
@@ -484,12 +475,12 @@ export struct SettingsPhonePreferencesSections {
               .fontSize(scaleFontSize(KimiTypography.BODY, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(20, this.prefs.appFontScale))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette().textPrimary)
+              .fontColor(this.palette.textPrimary)
               .layoutWeight(1)
             Text(runningSendBehaviorLabel(this.prefs.runningSendBehavior))
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(17, this.prefs.appFontScale))
-              .fontColor(this.palette().textTertiary)
+              .fontColor(this.palette.textTertiary)
           }
           .width('100%')
 
@@ -507,7 +498,7 @@ export struct SettingsPhonePreferencesSections {
           Text('回复进行中发送新消息时，「排队」会在本轮完成后依次执行，「插队」会中断当前步骤并立即转向。')
             .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-            .fontColor(this.palette().textSecondary)
+            .fontColor(this.palette.textSecondary)
             .width('100%')
         }
         .width('100%')
@@ -536,7 +527,7 @@ export struct SettingsPhonePreferencesSections {
         Text('为回复完成、待审批请求与高危命令拦截提供不同强度的震动反馈')
           .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
           .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-          .fontColor(this.palette().textSecondary)
+          .fontColor(this.palette.textSecondary)
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 12 })
 

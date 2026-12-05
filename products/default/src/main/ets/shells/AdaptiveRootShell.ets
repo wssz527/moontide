@@ -269,17 +269,12 @@ export struct AdaptiveRootShell {
           })
       }
 
-      if (this.focus.debugOverlayVisible && this.focus.isDemoMode) {
+      if (this.bp.shellFormFactor === 'outer_mini' && this.focus.debugOverlayVisible && this.focus.isDemoMode) {
         DebugScenarioOverlay({
-          isOuterMini: this.bp.isSquareOuterScreen,
+          isOuterMini: true,
           showCollapsedPill: true
         })
-          .margin({
-            right: this.bp.isSquareOuterScreen ? 8 : Math.max(12, this.bp.cornerInsetVp / 2),
-            top: this.bp.isSquareOuterScreen
-              ? 8
-              : (this.bp.topSafeAreaVp + (this.bp.isCompactVerticalPhone ? 54 : 60))
-          })
+          .margin({ right: 8, top: 8 })
       }
 
       if (this.focus.smartUiPreviewRequestSeq > 0 && this.focus.smartUiPreviewKind.length > 0) {

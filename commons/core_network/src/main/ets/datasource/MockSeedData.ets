@@ -1,8 +1,6 @@
 import {
-  BuiltinCapabilityItem,
   RcDevice,
   RelayUserProfile,
-  ServerAuthSnapshot,
   ServerCapabilities,
   ServerMeta
 } from '../models/AuthAndDeviceModels';
@@ -17,6 +15,7 @@ import {
 import {
   InteractionState,
   QuestionItem,
+  QuestionRequestPayload,
   TaskState
 } from '../models/InteractionAndTaskModels';
 import {
@@ -27,16 +26,13 @@ import {
   CatalogProviderItem,
   ConfigProviderEntry,
   GlobalConfigSnapshot,
-  MarketplacePluginEntry,
   McpServerEntry,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
-  PluginItem,
   ProviderItem,
   ProviderModelSpec,
   ProviderWireType,
-  SkillItem,
-  ToolItem
+  SkillItem
 } from '../models/SettingsAndCatalogModels';
 import {
   SessionSummary,
@@ -44,7 +40,6 @@ import {
   WorkspaceItem
 } from '../models/WorkspaceAndSessionModels';
 import {
-  BrowserTabState,
   FsEntry,
   GitStatusResponse,
   TurnFileHistoryChange
@@ -70,8 +65,36 @@ const DEMO_PROJECT_SESSION_TOPICS: string[] = [
 const DEMO_MATERIAL_REPORT_PATH: string = 'DOCS/material-verification.md';
 const DEMO_MATERIAL_REPORT: string = '# 材质核验\n\n- API 26 使用系统光感\n- API 23 使用模糊降级\n';
 
+const MS_PER_MINUTE: number = 60000;
+const MS_PER_DAY: number = 24 * 60 * MS_PER_MINUTE;
+const DEMO_INTERACTION_TTL_MINUTES: number = 10;
+const DEMO_COMPLETED_SUBAGENT_DURATION_MS: number = 138000;
+
+interface DemoQuestionRequestPayload extends QuestionRequestPayload {
+  expiresAt: string;
+}
+
+function isoMinutesAgo(minutes: number, now: number = Date.now()): string {
+  return new Date(now - minutes * MS_PER_MINUTE).toISOString();
+}
+
+function isoMinutesFromNow(minutes: number, now: number): string {
+  return new Date(now + minutes * MS_PER_MINUTE).toISOString();
+}
+
+function isoHoursAgo(hours: number): string {
+  return isoMinutesAgo(hours * 60);
+}
+
+function isoSecondsAfter(startedAt: number, seconds: number): string {
+  return new Date(startedAt + seconds * 1000).toISOString();
+}
+
 function demoProjectSessionUpdatedAt(projectIndex: number, topicIndex: number): string {
-  return new Date(Date.UTC(2026, 10, 17 + topicIndex, 16, projectIndex)).toISOString();
+  // Workspaces, sessions and their history are seeded separately and share the same UTC day anchor.
+  const dayStart: number = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY;
+  const daysAgo: number = DEMO_PROJECT_SESSION_TOPICS.length - topicIndex;
+  return new Date(dayStart - daysAgo * MS_PER_DAY + (16 * 60 + projectIndex) * MS_PER_MINUTE).toISOString();
 }
 
 export function createDemoRelayUser(): RelayUserProfile {
@@ -149,7 +172,7 @@ export function createDemoServerMeta(): ServerMeta {
       feedback: true
     },
     serverId: 'srv-demo-macbook-m4',
-    startedAt: '2026-11-23T08:30:00Z',
+    startedAt: isoHoursAgo(8),
     openInApps: ['DevEco Studio', 'Cursor', 'Terminal'],
     dangerousBypassAuth: false,
     webTitle: '示例演示电脑 (Demo MacBook Pro)',
@@ -170,9 +193,9 @@ export function createDemoDevices(): RcDevice[] {
   primary.platform = 'darwin';
   primary.status = 'online';
   primary.localBaseUrl = 'http://127.0.0.1:5494';
-  primary.createdAt = '2026-10-12T09:00:00Z';
-  primary.updatedAt = '2026-11-23T16:00:00Z';
-  primary.lastRemoteAccessAt = '2026-11-23T16:10:00Z';
+  primary.createdAt = isoHoursAgo(24 * 42);
+  primary.updatedAt = isoMinutesAgo(14);
+  primary.lastRemoteAccessAt = isoMinutesAgo(4);
   primary.connectionHealth = ConnectionHealthState.ONLINE;
   primary.isDemoDevice = true;
 
@@ -183,9 +206,9 @@ export function createDemoDevices(): RcDevice[] {
   secondary.platform = 'darwin';
   secondary.status = 'offline';
   secondary.localBaseUrl = 'http://127.0.0.1:5494';
-  secondary.createdAt = '2026-09-18T11:20:00Z';
-  secondary.updatedAt = '2026-11-23T12:15:00Z';
-  secondary.lastRemoteAccessAt = '2026-11-23T12:15:00Z';
+  secondary.createdAt = isoHoursAgo(24 * 65);
+  secondary.updatedAt = isoHoursAgo(4);
+  secondary.lastRemoteAccessAt = isoHoursAgo(4);
   secondary.connectionHealth = ConnectionHealthState.HOST_SLEEPING;
   secondary.isDemoDevice = true;
 
@@ -212,8 +235,8 @@ export function createDemoWorkspaces(): WorkspaceItem[] {
   ws1.name = 'kimi-code-harmony';
   ws1.kind = 'managed';
   ws1.additionalDirs = [];
-  ws1.createdAt = '2026-11-20T09:00:00Z';
-  ws1.lastOpenedAt = '2026-11-23T16:10:00Z';
+  ws1.createdAt = isoHoursAgo(24 * 7);
+  ws1.lastOpenedAt = isoMinutesAgo(4);
   ws1.sessionCount = 4;
   ws1.hostId = '';
   ws1.trusted = true;
@@ -224,8 +247,8 @@ export function createDemoWorkspaces(): WorkspaceItem[] {
   ws2.name = 'remote-eval-suite (SSH)';
   ws2.kind = 'managed';
   ws2.additionalDirs = [];
-  ws2.createdAt = '2026-11-15T14:00:00Z';
-  ws2.lastOpenedAt = '2026-11-23T15:30:00Z';
+  ws2.createdAt = isoHoursAgo(24 * 8);
+  ws2.lastOpenedAt = isoMinutesAgo(45);
   ws2.sessionCount = 1;
   ws2.hostId = DEMO_SSH_HOST_ID;
   ws2.trusted = true;
@@ -236,7 +259,7 @@ export function createDemoWorkspaces(): WorkspaceItem[] {
     workspace.id = `ws-demo-${name}`;
     workspace.name = name;
     workspace.root = `/Users/demo/Projects/${name}`;
-    workspace.createdAt = '2026-11-01T09:00:00Z';
+    workspace.createdAt = isoHoursAgo(24 * 22);
     workspace.lastOpenedAt = demoProjectSessionUpdatedAt(projectIndex, DEMO_PROJECT_SESSION_TOPICS.length - 1);
     workspace.sessionCount = DEMO_PROJECT_SESSION_TOPICS.length;
     workspace.trusted = true;
@@ -251,8 +274,8 @@ export function createDemoSessions(): SessionSummary[] {
   s1.workspaceId = DEMO_WORKSPACE_ID;
   s1.cwd = '/Users/demo/Projects/moontide';
   s1.title = 'HarmonyOS 7 多形态壳层与光感材质重构';
-  s1.createdAt = '2026-11-23T14:20:00Z';
-  s1.updatedAt = '2026-11-23T16:10:00Z';
+  s1.createdAt = isoHoursAgo(2);
+  s1.updatedAt = isoMinutesAgo(4);
   s1.activity = 'turn';
   s1.pendingInteraction = 'none';
   s1.lastTurnOutcome = 'completed';
@@ -273,8 +296,8 @@ export function createDemoSessions(): SessionSummary[] {
   s2.workspaceId = DEMO_WORKSPACE_ID;
   s2.cwd = '/Users/demo/Projects/moontide';
   s2.title = 'Desktop 2.7.2 WS 帧协议对齐与 504 休眠恢复';
-  s2.createdAt = '2026-11-22T18:10:00Z';
-  s2.updatedAt = '2026-11-23T11:40:00Z';
+  s2.createdAt = isoHoursAgo(24);
+  s2.updatedAt = isoHoursAgo(5);
   s2.activity = 'idle';
   s2.pendingInteraction = 'none';
   s2.lastTurnOutcome = 'completed';
@@ -288,8 +311,8 @@ export function createDemoSessions(): SessionSummary[] {
   s3.workspaceId = DEMO_SSH_WORKSPACE_ID;
   s3.cwd = '/srv/kimi/remote-eval-suite';
   s3.title = '远端 A100 节点评测脚本并发优化';
-  s3.createdAt = '2026-11-23T10:00:00Z';
-  s3.updatedAt = '2026-11-23T15:30:00Z';
+  s3.createdAt = isoHoursAgo(6);
+  s3.updatedAt = isoMinutesAgo(45);
   s3.activity = 'background';
   s3.pendingInteraction = 'none';
   s3.lastTurnOutcome = 'completed';
@@ -303,8 +326,8 @@ export function createDemoSessions(): SessionSummary[] {
   s4.workspaceId = DEMO_WORKSPACE_ID;
   s4.cwd = '/Users/demo/Projects/moontide';
   s4.title = '对齐官方月之亮面与月之暗面语义色板';
-  s4.createdAt = '2026-11-21T09:30:00Z';
-  s4.updatedAt = '2026-11-22T19:15:00Z';
+  s4.createdAt = isoHoursAgo(48);
+  s4.updatedAt = isoHoursAgo(26);
   s4.activity = 'idle';
   s4.pendingInteraction = 'none';
   s4.lastTurnOutcome = 'completed';
@@ -319,13 +342,13 @@ export function createDemoSessions(): SessionSummary[] {
   s5.workspaceId = DEMO_WORKSPACE_ID;
   s5.cwd = '/Users/demo/Projects/moontide';
   s5.title = 'Phase 1 OpenAPI 3.0.3 协议样本采集归档';
-  s5.createdAt = '2026-11-18T11:00:00Z';
-  s5.updatedAt = '2026-11-19T17:20:00Z';
+  s5.createdAt = isoHoursAgo(24 * 6);
+  s5.updatedAt = isoHoursAgo(24 * 5);
   s5.activity = 'idle';
   s5.pendingInteraction = 'none';
   s5.lastTurnOutcome = 'completed';
   s5.archived = true;
-  s5.archivedAt = '2026-11-20T09:00:00Z';
+  s5.archivedAt = isoHoursAgo(24 * 4);
   s5.lastPrompt = '整理 101 条 REST 路径与 28 种 WS 帧规范文档';
   s5.git = { branch: 'main' };
   s5.hostId = '';
@@ -339,8 +362,8 @@ export function createDemoSessions(): SessionSummary[] {
       session.cwd = `/Users/demo/Projects/${project}`;
       session.title = `${project} · ${topic}`;
       session.lastPrompt = topic;
-      session.createdAt = new Date(Date.UTC(2026, 10, 10 + topicIndex, 9, projectIndex)).toISOString();
       session.updatedAt = demoProjectSessionUpdatedAt(projectIndex, topicIndex);
+      session.createdAt = isoMinutesAgo(7 * 24 * 60, Date.parse(session.updatedAt));
       session.lastTurnOutcome = 'completed';
       session.archived = topicIndex === DEMO_PROJECT_SESSION_TOPICS.length - 1;
       if (session.archived) {
@@ -422,8 +445,9 @@ export function createDemoBaseTurns(sessionId: string): ConversationTurnState[] 
   turn1.status = 'ended';
   turn1.outcome = 'completed';
   turn1.turnNumber = 1;
-  turn1.startedAt = '2026-11-23T16:02:00Z';
-  turn1.endedAt = '2026-11-23T16:02:28Z';
+  turn1.startedAt = isoMinutesAgo(12);
+  const startedAt: number = Date.parse(turn1.startedAt);
+  turn1.endedAt = isoSecondsAfter(startedAt, 28);
   turn1.durationMs = 28000;
 
   const u1: TurnItemState = new TurnItemState();
@@ -432,7 +456,7 @@ export function createDemoBaseTurns(sessionId: string): ConversationTurnState[] 
   u1.placement = 'opener';
   u1.status = 'ended';
   u1.outcome = 'completed';
-  u1.createdAt = '2026-11-23T16:02:00Z';
+  u1.createdAt = turn1.startedAt;
   if (sessionId.startsWith(DEMO_PROJECT_SESSION_PREFIX)) {
     const numberStart: number = sessionId.lastIndexOf('-');
     const project: string = sessionId.slice(DEMO_PROJECT_SESSION_PREFIX.length, numberStart);
@@ -460,43 +484,43 @@ export function createDemoBaseTurns(sessionId: string): ConversationTurnState[] 
   r1.type = 'reasoning';
   r1.status = 'ended';
   r1.outcome = 'completed';
-  r1.createdAt = '2026-11-23T16:02:02Z';
+  r1.createdAt = isoSecondsAfter(startedAt, 2);
   r1.durationMs = 1420;
   r1.text = '需要核对 `SystemCapability.ArkUI.ArkUI.Full` 在 API 23 与 API 26 均返回 true 的特性，因此叠加 `deviceInfo.sdkApiVersion >= 26` 检查，并确保关闭材质时传 `uiMaterial.Material.empty`。';
 
   const materialPath: string = 'commons/core_design/src/main/ets/material/MaterialGate.ets';
   const command: string = 'hvigorw assembleHap --mode module -p product=default';
-  const tcRead: TurnItemState = createDemoToolCall('item-tc-read-01', '2026-11-23T16:02:03Z', 'Read', materialPath,
+  const tcRead: TurnItemState = createDemoToolCall('item-tc-read-01', isoSecondsAfter(startedAt, 3), 'Read', materialPath,
     `{"kind":"file_io","operation":"read","path":"${materialPath}","detail":"第 1–30 行"}`,
     '已读取材质门禁和 API 26 能力检查。');
-  const tcFile: TurnItemState = createDemoToolCall('item-tc-file-01', '2026-11-23T16:02:04Z', 'StrReplace', materialPath,
+  const tcFile: TurnItemState = createDemoToolCall('item-tc-file-01', isoSecondsAfter(startedAt, 4), 'StrReplace', materialPath,
     `{"kind":"file_io","operation":"edit","path":"${materialPath}",` +
       '"before":"return uiMaterial.ImmersiveMaterial.create();",' +
       '"after":"return enabled ? uiMaterial.ImmersiveMaterial.create() : uiMaterial.Material.empty;"}',
     '禁用光感时返回空材质。');
-  const tcCommand: TurnItemState = createDemoToolCall('item-tc-001', '2026-11-23T16:02:05Z', 'Bash', command,
+  const tcCommand: TurnItemState = createDemoToolCall('item-tc-001', isoSecondsAfter(startedAt, 5), 'Bash', command,
     `{"kind":"command","command":"${command}","cwd":"/Users/demo/Projects/moontide",` +
       '"description":"编译 8 模块","language":"bash"}',
     'BUILD SUCCESSFUL in 8 s 420 ms (8 modules compiled, 0 errors)');
   tcCommand.taskId = 'task-hvigor-build-01';
-  const tcTodo: TurnItemState = createDemoToolCall('item-tc-todo-01', '2026-11-23T16:02:08Z', 'SetTodoList', '更新验收清单',
+  const tcTodo: TurnItemState = createDemoToolCall('item-tc-todo-01', isoSecondsAfter(startedAt, 8), 'SetTodoList', '更新验收清单',
     '{"kind":"todo_list","items":[{"title":"核对材质门禁","status":"done"},' +
       '{"title":"复查 HAR 导出表","status":"in_progress"},{"title":"验证折叠屏","status":"pending"}]}',
     '已更新 3 项检查。');
   const agentPrompt: string = '扫描 ArkTS 严格类型规则和模块依赖边界。';
-  const tcSub: TurnItemState = createDemoToolCall('item-tc-sub-01', '2026-11-23T16:02:10Z', 'Agent', agentPrompt,
+  const tcSub: TurnItemState = createDemoToolCall('item-tc-sub-01', isoSecondsAfter(startedAt, 10), 'Agent', agentPrompt,
     `{"kind":"agent_call","agent_name":"ArkTS Linter","prompt":"${agentPrompt}","background":true}`,
     '8 个模块静态扫描通过。');
   tcSub.taskId = 'task-subagent-audit-02';
   tcSub.agentRefs = [
     { agentId: 'agent-linter-sub-01', role: 'child', taskId: 'task-subagent-audit-02' }
   ];
-  const tcSkill: TurnItemState = createDemoToolCall('item-tc-skill-01', '2026-11-23T16:02:12Z', 'Skill', 'harmonyos-audit',
+  const tcSkill: TurnItemState = createDemoToolCall('item-tc-skill-01', isoSecondsAfter(startedAt, 12), 'Skill', 'harmonyos-audit',
     '{"kind":"skill_call","skill_name":"harmonyos-audit","args":"api26"}', '已读取 SDK 兼容性检查要点。');
-  const tcWrite: TurnItemState = createDemoToolCall('item-tc-write-01', '2026-11-23T16:02:14Z', 'WriteFile',
+  const tcWrite: TurnItemState = createDemoToolCall('item-tc-write-01', isoSecondsAfter(startedAt, 14), 'WriteFile',
     DEMO_MATERIAL_REPORT_PATH, `{"kind":"file_io","operation":"write","path":"${DEMO_MATERIAL_REPORT_PATH}",` +
       `"content":${JSON.stringify(DEMO_MATERIAL_REPORT)}}`, '已生成材质核验记录。');
-  const tcUnknown: TurnItemState = createDemoToolCall('item-tc-unknown-01', '2026-11-23T16:02:16Z', 'InspectLayout',
+  const tcUnknown: TurnItemState = createDemoToolCall('item-tc-unknown-01', isoSecondsAfter(startedAt, 16), 'InspectLayout',
     '读取构建报告', '{"kind":"layout_snapshot_v2","summary":"双栏布局检查完成","issues":[]}', '报告包含 0 条布局问题。');
 
   const a1: TurnItemState = new TurnItemState();
@@ -504,7 +528,7 @@ export function createDemoBaseTurns(sessionId: string): ConversationTurnState[] 
   a1.type = 'assistant_message';
   a1.status = 'ended';
   a1.outcome = 'completed';
-  a1.createdAt = '2026-11-23T16:02:18Z';
+  a1.createdAt = isoSecondsAfter(startedAt, 18);
   a1.text = '已完成 `MaterialGate.ets` 双轨分流核验与 8 模块编译：HDS 导航层通过 `hdsMaterial` 分档，悬浮容器层在 API 26 使用 `uiMaterial.ImmersiveMaterial` 且关闭时显式传递 `uiMaterial.Material.empty`，在 HarmonyOS 6.1 自动回落 `BlurStyle`。';
 
   turn1.items = [u1, r1, tcRead, tcFile, tcCommand, tcTodo, tcSub, tcSkill, tcWrite, tcUnknown, a1];
@@ -523,14 +547,15 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     turn.turnNumber = 1;
     turn.kind = 'agent';
     turn.status = 'running';
-    turn.startedAt = '2026-11-23T16:10:15Z';
+    turn.startedAt = isoMinutesAgo(2);
+    const startedAt: number = Date.parse(turn.startedAt);
 
     const promptItem: TurnItemState = new TurnItemState();
     promptItem.itemId = 'sub-linter-u-01';
     promptItem.type = 'user_message';
     promptItem.status = 'ended';
     promptItem.outcome = 'completed';
-    promptItem.createdAt = '2026-11-23T16:10:15Z';
+    promptItem.createdAt = turn.startedAt;
     promptItem.text = '扫描 8 个模块（core_design / core_network / core_storage / feat_* / default）的 ArkTS 严格类型规则与模块依赖边界，确认无 any / unknown 与横向 features 依赖。';
 
     const reasonItem: TurnItemState = new TurnItemState();
@@ -538,7 +563,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     reasonItem.type = 'reasoning';
     reasonItem.status = 'ended';
     reasonItem.outcome = 'completed';
-    reasonItem.createdAt = '2026-11-23T16:10:16Z';
+    reasonItem.createdAt = isoSecondsAfter(startedAt, 1);
     reasonItem.text = '先核对 4 个业务模块 oh-package.json5 中的本地依赖声明，再对全部 .ets 源码执行 any / unknown / 索引签名静态匹配，最后复核 HAR 导出表。';
 
     const tcDeps: TurnItemState = new TurnItemState();
@@ -546,7 +571,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     tcDeps.type = 'tool_call';
     tcDeps.status = 'ended';
     tcDeps.outcome = 'completed';
-    tcDeps.createdAt = '2026-11-23T16:10:18Z';
+    tcDeps.createdAt = isoSecondsAfter(startedAt, 3);
     tcDeps.toolName = 'Grep';
     tcDeps.stage = 'executing';
     tcDeps.inputText = 'features/*/oh-package.json5 -> @kimi/feat_';
@@ -557,7 +582,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     tcTypes.type = 'tool_call';
     tcTypes.status = 'ended';
     tcTypes.outcome = 'completed';
-    tcTypes.createdAt = '2026-11-23T16:10:21Z';
+    tcTypes.createdAt = isoSecondsAfter(startedAt, 6);
     tcTypes.toolName = 'Grep';
     tcTypes.stage = 'executing';
     tcTypes.inputText = '**/*.ets -> \\b(any|unknown)\\b';
@@ -567,7 +592,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     tcHar.itemId = 'sub-linter-tc-03';
     tcHar.type = 'tool_call';
     tcHar.status = 'running';
-    tcHar.createdAt = '2026-11-23T16:10:25Z';
+    tcHar.createdAt = isoSecondsAfter(startedAt, 10);
     tcHar.toolName = 'Shell';
     tcHar.stage = 'executing';
     tcHar.inputText = 'hvigorw --mode module -p product=default assembleHar --no-daemon';
@@ -578,7 +603,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     ansItem.type = 'assistant_message';
     ansItem.status = 'ended';
     ansItem.outcome = 'completed';
-    ansItem.createdAt = '2026-11-23T16:10:28Z';
+    ansItem.createdAt = isoSecondsAfter(startedAt, 13);
     ansItem.text = '8 个模块静态扫描通过：0 any / 0 unknown / 0 横向 features 依赖；正在完成最后一步 HAR 导出表核对。';
 
     turn.items = [promptItem, reasonItem, tcDeps, tcTypes, tcHar, ansItem];
@@ -593,15 +618,16 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     turn.kind = 'agent';
     turn.status = 'ended';
     turn.outcome = 'completed';
-    turn.startedAt = '2026-11-23T16:04:00Z';
-    turn.endedAt = '2026-11-23T16:06:18Z';
+    turn.startedAt = isoMinutesAgo(6);
+    const startedAt: number = Date.parse(turn.startedAt);
+    turn.endedAt = new Date(startedAt + DEMO_COMPLETED_SUBAGENT_DURATION_MS).toISOString();
 
     const promptItem: TurnItemState = new TurnItemState();
     promptItem.itemId = 'sub-proto-u-01';
     promptItem.type = 'user_message';
     promptItem.status = 'ended';
     promptItem.outcome = 'completed';
-    promptItem.createdAt = '2026-11-23T16:04:00Z';
+    promptItem.createdAt = turn.startedAt;
     promptItem.text = '对照 Desktop 2.7.2 OpenAPI 与 AsyncAPI 样本，逐项核验 28 种 WebSocket 帧、无 subprotocol 握手与二进制流 Cookie 约束。';
 
     const reasonItem: TurnItemState = new TurnItemState();
@@ -609,7 +635,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     reasonItem.type = 'reasoning';
     reasonItem.status = 'ended';
     reasonItem.outcome = 'completed';
-    reasonItem.createdAt = '2026-11-23T16:04:06Z';
+    reasonItem.createdAt = isoSecondsAfter(startedAt, 6);
     reasonItem.text = '比对 desktop-asyncapi.json 与 core_network 模型声明，确认 request_id 必填规则以及 5 个二进制下载/导出端点的 Cookie 鉴权标注无遗漏。';
 
     const tcSpec: TurnItemState = new TurnItemState();
@@ -617,7 +643,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     tcSpec.type = 'tool_call';
     tcSpec.status = 'ended';
     tcSpec.outcome = 'completed';
-    tcSpec.createdAt = '2026-11-23T16:04:22Z';
+    tcSpec.createdAt = isoSecondsAfter(startedAt, 22);
     tcSpec.toolName = 'Read';
     tcSpec.stage = 'executing';
     tcSpec.inputText = 'DOCS/samples/desktop-asyncapi.json';
@@ -628,7 +654,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     tcModel.type = 'tool_call';
     tcModel.status = 'ended';
     tcModel.outcome = 'completed';
-    tcModel.createdAt = '2026-11-23T16:05:10Z';
+    tcModel.createdAt = isoSecondsAfter(startedAt, 70);
     tcModel.toolName = 'Grep';
     tcModel.stage = 'executing';
     tcModel.inputText = 'commons/core_network/src/main/ets/models/WsProtocolFrames.ets';
@@ -639,7 +665,7 @@ export function createDemoSubagentTurns(agentId: string): ConversationTurnState[
     ansItem.type = 'assistant_message';
     ansItem.status = 'ended';
     ansItem.outcome = 'completed';
-    ansItem.createdAt = '2026-11-23T16:06:18Z';
+    ansItem.createdAt = turn.endedAt;
     ansItem.text = '已核验全部 28 种 WS 帧与二进制 Cookie 强制约束：公网 WS 握手不携带 subprotocol，除 pong 外上行命令均强制带 request_id，5 个二进制流/导出端点均须经 RcpClient 携带 code-rc-session。';
 
     turn.items = [promptItem, reasonItem, tcSpec, tcModel, ansItem];
@@ -678,7 +704,8 @@ export function createDemoApprovalInteraction(
   inter.interactionId = highRisk ? 'inter-demo-high-risk-01' : 'inter-demo-approval-01';
   inter.sessionId = sessionId;
   inter.agentId = 'main';
-  inter.createdAt = '2026-11-23T16:11:00Z';
+  const now: number = Date.now();
+  inter.createdAt = new Date(now).toISOString();
   inter.status = 'pending';
   inter.toolCallId = highRisk ? 'item-tc-high-risk' : 'item-tc-approval';
   inter.kind = 'approval';
@@ -687,13 +714,13 @@ export function createDemoApprovalInteraction(
       toolName: 'Shell',
       action: 'rm -rf ./products/default/build && git reset --hard HEAD~1',
       toolInputDisplayRawJson: '{"risk":"high","reason":"将丢弃未提交改动并重置提交历史"}',
-      expiresAt: '2026-11-23T16:21:00Z'
+      expiresAt: isoMinutesFromNow(DEMO_INTERACTION_TTL_MINUTES, now)
     }
     : {
       toolName: 'Shell',
       action: 'hvigorw assembleHap --mode module -p product=default --analyze=normal',
       toolInputDisplayRawJson: '{"risk":"normal","cwd":"/Users/demo/Projects/moontide"}',
-      expiresAt: '2026-11-23T16:21:00Z'
+      expiresAt: isoMinutesFromNow(DEMO_INTERACTION_TTL_MINUTES, now)
     };
   return inter;
 }
@@ -703,7 +730,8 @@ export function createDemoPlanInteraction(sessionId: string): InteractionState {
   inter.interactionId = 'inter-demo-plan-01';
   inter.sessionId = sessionId;
   inter.agentId = 'main';
-  inter.createdAt = '2026-11-23T16:11:30Z';
+  const now: number = Date.now();
+  inter.createdAt = new Date(now).toISOString();
   inter.status = 'pending';
   inter.toolCallId = 'item-tc-plan-review';
   inter.kind = 'approval';
@@ -711,7 +739,7 @@ export function createDemoPlanInteraction(sessionId: string): InteractionState {
     toolName: 'ExitPlanMode',
     action: '审阅 Phase 3 原生 UI 实施计划并选择推进策略',
     toolInputDisplayRawJson: '{"kind":"plan_review","path":"DOCS/phase3-ui-plan.md"}',
-    expiresAt: '2026-11-23T16:25:00Z'
+    expiresAt: isoMinutesFromNow(DEMO_INTERACTION_TTL_MINUTES, now)
   };
   return inter;
 }
@@ -747,13 +775,16 @@ export function createDemoQuestionInteraction(sessionId: string): InteractionSta
   inter.interactionId = 'inter-demo-question-01';
   inter.sessionId = sessionId;
   inter.agentId = 'main';
-  inter.createdAt = '2026-11-23T16:12:00Z';
+  const now: number = Date.now();
+  inter.createdAt = new Date(now).toISOString();
   inter.status = 'pending';
   inter.toolCallId = 'item-tc-question';
   inter.kind = 'question';
-  inter.questionRequest = {
-    questions: [q1, q2]
+  const request: DemoQuestionRequestPayload = {
+    questions: [q1, q2],
+    expiresAt: isoMinutesFromNow(DEMO_INTERACTION_TTL_MINUTES, now)
   };
+  inter.questionRequest = request;
   return inter;
 }
 
@@ -761,6 +792,7 @@ export function createDemoTasks(sessionId: string): TaskState[] {
   if (sessionId.startsWith(DEMO_PROJECT_SESSION_PREFIX)) {
     return [];
   }
+  const now: number = Date.now();
   const shellTask: TaskState = new TaskState();
   shellTask.taskId = 'task-hvigor-build-01';
   shellTask.sessionId = sessionId;
@@ -770,12 +802,13 @@ export function createDemoTasks(sessionId: string): TaskState[] {
   shellTask.detached = false;
   shellTask.description = 'hvigorw assembleHap 多模块构建验证';
   shellTask.command = 'hvigorw assembleHap --mode module -p product=default';
-  shellTask.startedAt = '2026-11-23T16:10:12Z';
+  shellTask.startedAt = isoMinutesAgo(3, now);
+  const shellStartedAt: number = Date.parse(shellTask.startedAt);
   shellTask.outputText =
-    '[16:10:12] > hvigor Finished :core_design:default@CompileArkTS (1.2s)\n' +
-    '[16:10:14] > hvigor Finished :core_network:default@CompileArkTS (1.8s)\n' +
-    '[16:10:16] > hvigor Finished :core_storage:default@CompileArkTS (0.7s)\n' +
-    '[16:10:19] > hvigor Compiling :default@CompileArkTS ...\n';
+    `[${isoSecondsAfter(shellStartedAt, 0).slice(11, 19)}] > hvigor Finished :core_design:default@CompileArkTS (1.2s)\n` +
+    `[${isoSecondsAfter(shellStartedAt, 2).slice(11, 19)}] > hvigor Finished :core_network:default@CompileArkTS (1.8s)\n` +
+    `[${isoSecondsAfter(shellStartedAt, 4).slice(11, 19)}] > hvigor Finished :core_storage:default@CompileArkTS (0.7s)\n` +
+    `[${isoSecondsAfter(shellStartedAt, 7).slice(11, 19)}] > hvigor Compiling :default@CompileArkTS ...\n`;
   shellTask.outputOffset = shellTask.outputText.length;
 
   const subTask: TaskState = new TaskState();
@@ -787,7 +820,7 @@ export function createDemoTasks(sessionId: string): TaskState[] {
   subTask.phase = 'working';
   subTask.description = 'ArkTS Linter 静态规则扫描（0 any / 0 横向依赖）';
   subTask.childAgentId = 'agent-linter-sub-01';
-  subTask.startedAt = '2026-11-23T16:10:15Z';
+  subTask.startedAt = isoMinutesAgo(2, now);
   subTask.model = 'deepseek-v4.1-flash';
   subTask.thinking = 'low';
   subTask.outputText = '[subagent] Scanning 8 modules for circular imports and strict ArkTS rules...\n';
@@ -803,8 +836,8 @@ export function createDemoTasks(sessionId: string): TaskState[] {
   subDone.phase = 'suspended';
   subDone.description = 'Desktop 2.7.2 WS 帧与 Cookie 约束核验';
   subDone.childAgentId = 'agent-protocol-sub-02';
-  subDone.startedAt = '2026-11-23T16:04:00Z';
-  subDone.endedAt = '2026-11-23T16:06:18Z';
+  subDone.startedAt = isoMinutesAgo(6, now);
+  subDone.endedAt = new Date(Date.parse(subDone.startedAt) + DEMO_COMPLETED_SUBAGENT_DURATION_MS).toISOString();
   subDone.model = 'magpie/auto/gemini-4-neon';
   subDone.thinking = 'high';
   subDone.resultSummary = '已核验全部 28 种 WS 帧与二进制 Cookie 强制约束';
@@ -821,7 +854,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'commons',
       kind: 'directory',
       isDirectory: true,
-      modifiedAt: '2026-11-23T16:09:00Z',
+      modifiedAt: isoMinutesAgo(5),
       childCount: 3
     },
     {
@@ -829,7 +862,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'MaterialGate.ets',
       kind: 'file',
       size: 6028,
-      modifiedAt: '2026-11-23T16:08:00Z',
+      modifiedAt: isoMinutesAgo(6),
       etag: 'etag-material-gate-01',
       mime: 'text/plain',
       languageId: 'typescript',
@@ -841,7 +874,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'DesignTokens.ets',
       kind: 'file',
       size: 2603,
-      modifiedAt: '2026-11-23T16:07:00Z',
+      modifiedAt: isoMinutesAgo(7),
       etag: 'etag-design-tokens-01',
       mime: 'text/plain',
       languageId: 'typescript',
@@ -853,7 +886,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'WorkspaceFocusStore.ets',
       kind: 'file',
       size: 5727,
-      modifiedAt: '2026-11-23T16:09:00Z',
+      modifiedAt: isoMinutesAgo(5),
       etag: 'etag-focus-store-01',
       mime: 'text/plain',
       languageId: 'typescript',
@@ -865,7 +898,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'products',
       kind: 'directory',
       isDirectory: true,
-      modifiedAt: '2026-11-23T16:10:00Z',
+      modifiedAt: isoMinutesAgo(4),
       childCount: 1
     },
     {
@@ -873,7 +906,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'AdaptiveRootShell.ets',
       kind: 'file',
       size: 3820,
-      modifiedAt: '2026-11-23T16:10:00Z',
+      modifiedAt: isoMinutesAgo(4),
       etag: 'etag-root-shell-01',
       mime: 'text/plain',
       languageId: 'typescript',
@@ -885,7 +918,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'features',
       kind: 'directory',
       isDirectory: true,
-      modifiedAt: '2026-11-23T16:10:00Z',
+      modifiedAt: isoMinutesAgo(4),
       childCount: 1
     },
     {
@@ -893,7 +926,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'route_map.json',
       kind: 'file',
       size: 326,
-      modifiedAt: '2026-11-23T16:06:00Z',
+      modifiedAt: isoMinutesAgo(8),
       etag: 'etag-route-map-01',
       mime: 'application/json',
       languageId: 'json',
@@ -905,14 +938,14 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'DOCS',
       kind: 'directory',
       isDirectory: true,
-      modifiedAt: '2026-11-23T14:00:00Z',
+      modifiedAt: isoHoursAgo(2.25),
       childCount: 3
     },
     {
       path: DEMO_MATERIAL_REPORT_PATH,
       name: 'material-verification.md',
       kind: 'file',
-      modifiedAt: '2026-11-23T16:02:14Z',
+      modifiedAt: isoMinutesAgo(12),
       mime: 'text/markdown',
       languageId: 'markdown',
       isBinary: false
@@ -922,7 +955,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'PROTOCOL.md',
       kind: 'file',
       size: 48947,
-      modifiedAt: '2026-11-23T14:00:00Z',
+      modifiedAt: isoHoursAgo(2.25),
       etag: 'etag-protocol-01',
       mime: 'text/markdown',
       languageId: 'markdown',
@@ -934,7 +967,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'harmonyos7-spec-summary.pdf',
       kind: 'file',
       size: 184320,
-      modifiedAt: '2026-11-22T20:15:00Z',
+      modifiedAt: isoHoursAgo(25),
       etag: 'etag-spec-pdf-01',
       mime: 'application/pdf',
       languageId: 'pdf',
@@ -946,7 +979,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'assets',
       kind: 'directory',
       isDirectory: true,
-      modifiedAt: '2026-11-23T15:40:00Z',
+      modifiedAt: isoMinutesAgo(35),
       childCount: 3
     },
     {
@@ -954,7 +987,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'demo-browser-preview.html',
       kind: 'file',
       size: 1240,
-      modifiedAt: '2026-11-23T15:30:00Z',
+      modifiedAt: isoMinutesAgo(45),
       etag: 'etag-preview-html-01',
       mime: 'text/html',
       languageId: 'html',
@@ -966,7 +999,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'benchmark-120hz-metrics.csv',
       kind: 'file',
       size: 642,
-      modifiedAt: '2026-11-23T15:35:00Z',
+      modifiedAt: isoMinutesAgo(40),
       etag: 'etag-metrics-csv-01',
       mime: 'text/csv',
       languageId: 'csv',
@@ -978,7 +1011,7 @@ export function createDemoFileTree(): FsEntry[] {
       name: 'kimi-harmony-preview.png',
       kind: 'file',
       size: 52480,
-      modifiedAt: '2026-11-23T15:40:00Z',
+      modifiedAt: isoMinutesAgo(35),
       etag: 'etag-preview-png-01',
       mime: 'image/png',
       languageId: 'image',
@@ -1209,53 +1242,6 @@ export function createDemoTurnFileChanges(): TurnFileHistoryChange[] {
   ];
 }
 
-export function createDemoBrowserState(): BrowserTabState {
-  const tab: BrowserTabState = new BrowserTabState();
-  tab.url = 'http://localhost:5173/preview/kimi-harmony-demo';
-  tab.title = '示例内置浏览器 · 远程前端预览';
-  tab.isLoading = false;
-  tab.canGoBack = true;
-  tab.canGoForward = false;
-  tab.viewport = 'mobile';
-  tab.manualTakeover = false;
-  tab.annotations = [
-    {
-      id: 'ann-001',
-      selector: 'button[data-testid="approve-cmd"]',
-      tagName: 'button',
-      label: '主审批按钮',
-      note: '检查深色模式下对比度与左手握持位置',
-      x: 24,
-      y: 620,
-      width: 148,
-      height: 44
-    }
-  ];
-  tab.history = [
-    {
-      url: 'http://localhost:5173/preview/kimi-harmony-demo',
-      title: '示例内置浏览器 · 远程前端预览',
-      visitedAt: '2026-11-23T16:08:00Z'
-    },
-    {
-      url: 'https://code-rc.kimi.com/docs',
-      title: 'Kimi Code Remote Control Docs',
-      visitedAt: '2026-11-23T15:52:00Z'
-    }
-  ];
-  tab.downloads = [
-    {
-      id: 'dl-001',
-      fileName: 'build-report-api26.json',
-      url: 'http://localhost:5173/artifacts/build-report-api26.json',
-      sizeBytes: 42810,
-      status: 'completed',
-      completedAt: '2026-11-23T16:06:30Z'
-    }
-  ];
-  return tab;
-}
-
 function demoModel(provider: string, model: string, displayName: string, maxContextSize: number,
   supportEfforts: string[], defaultEffort: string, capabilities: string[] = ['thinking', 'tools']): ModelAliasItem {
   return {
@@ -1449,17 +1435,6 @@ export function createDemoGlobalConfig(): GlobalConfigSnapshot {
   };
 }
 
-export function createDemoAuthSnapshot(): ServerAuthSnapshot {
-  return {
-    modelsReady: true,
-    providersCount: 1,
-    managedProvider: {
-      name: 'kimi',
-      status: 'authenticated'
-    }
-  };
-}
-
 export function createDemoSkills(): SkillItem[] {
   return [
     {
@@ -1477,15 +1452,6 @@ export function createDemoSkills(): SkillItem[] {
   ];
 }
 
-export function createDemoTools(): ToolItem[] {
-  return [
-    { name: 'Shell', description: '在远端电脑执行命令行任务', source: 'builtin', active: true },
-    { name: 'ReadFile', description: '读取远端工作区代码与文档', source: 'builtin', active: true },
-    { name: 'WriteFile', description: '编辑远端工作区源码文件', source: 'builtin', active: true },
-    { name: 'ExitPlanMode', description: '提交阶段实施计划等待审批', source: 'builtin', active: true }
-  ];
-}
-
 export function createDemoMcpServers(): McpServerEntry[] {
   return [
     {
@@ -1499,77 +1465,6 @@ export function createDemoMcpServers(): McpServerEntry[] {
       source: 'global',
       origin: 'global',
       mutable: true
-    }
-  ];
-}
-
-export function createDemoBuiltinCapabilities(): BuiltinCapabilityItem[] {
-  const webBridge: BuiltinCapabilityItem = new BuiltinCapabilityItem();
-  webBridge.id = 'kimi-webbridge';
-  webBridge.pluginId = 'kimi-browser-extension';
-  webBridge.displayName = 'Kimi WebBridge';
-  webBridge.description = '桥接宿主机浏览器会话与页面标注回传';
-  webBridge.supported = true;
-  webBridge.state = 'ready';
-  webBridge.version = '1.2.0';
-  webBridge.steps = [
-    { id: 'extension', state: 'ok', detail: '浏览器扩展已连接' },
-    { id: 'native-host', state: 'ok', detail: 'Native Messaging 通道在线' }
-  ];
-  webBridge.install = { running: false };
-
-  const cu: BuiltinCapabilityItem = new BuiltinCapabilityItem();
-  cu.id = 'kimi-cu';
-  cu.pluginId = 'kimi-cu';
-  cu.displayName = 'Kimi Computer Use';
-  cu.description = '宿主机桌面窗口感知与受控操作';
-  cu.supported = true;
-  cu.state = 'ready';
-  cu.version = '1.0.4';
-  cu.steps = [
-    { id: 'accessibility', state: 'ok', detail: '辅助功能权限已就绪' }
-  ];
-  cu.install = { running: false };
-
-  return [webBridge, cu];
-}
-
-export function createDemoPlugins(): PluginItem[] {
-  return [
-    {
-      id: 'kimi-browser-extension',
-      displayName: 'Kimi WebBridge 浏览器插件',
-      shortDescription: '受控读取宿主机浏览器标签页与标注元素',
-      version: '1.2.0',
-      enabled: true,
-      state: 'ok',
-      skillCount: 1,
-      mcpServerCount: 1,
-      enabledMcpServerCount: 1,
-      hookCount: 0,
-      commandCount: 0,
-      hasErrors: false,
-      source: 'local-path',
-      origin: 'marketplace',
-      installedAt: '2026-11-10T10:00:00Z'
-    }
-  ];
-}
-
-export function createDemoMarketplacePlugins(): MarketplacePluginEntry[] {
-  return [
-    {
-      id: 'kimi-browser-extension',
-      classification: 'official',
-      tier: 'official',
-      displayName: 'Kimi WebBridge 浏览器插件',
-      shortDescription: '官方浏览器桥接扩展',
-      keywords: ['browser', 'webbridge', 'devtools'],
-      version: '1.2.0',
-      platforms: ['darwin', 'win32', 'linux'],
-      installed: { version: '1.2.0', enabled: true },
-      updateAvailable: false,
-      capabilityId: 'kimi-webbridge'
     }
   ];
 }

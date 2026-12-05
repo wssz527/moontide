@@ -10,21 +10,14 @@ import {
   RouteLayer
 } from '../models/ProtocolEnvelope';
 import {
-  BuiltinCapabilityItem,
   DeviceListResponse,
-  OAuthLoginCancelResult,
-  OAuthLoginFlow,
-  OAuthLoginStartRequest,
-  OAuthLogoutResult,
   OAuthUsageResult,
   OAuthUserInfoResult,
   RealtimeChannelReadiness,
   RealtimeChannelState,
   RcDevice,
-  RelayOAuthExchangeRequest,
   RelayUserProfile,
   RemoteControlTunnelStatus,
-  ServerAuthSnapshot,
   ServerCapabilities,
   ServerMeta
 } from '../models/AuthAndDeviceModels';
@@ -40,20 +33,16 @@ import {
   LocalSshConfigResponse,
   RegisterWorkspaceRequest,
   SaveSshHostRequest,
-  SessionEnvironmentBinding,
-  SessionEnvironmentInfo,
   SessionListQuery,
   SessionListResponse,
   RatingAppearance,
   RatingEvent,
   SessionSummary,
-  SessionWarning,
   SshHostItem,
   SshHostTestResult,
   UndoTurnRequest,
   UndoTurnResult,
   UpdateSessionProfileRequest,
-  UpdateWorkspaceRequest,
   withSessionListPageToken,
   SessionWorkspaceGroup,
   WorkspaceItem
@@ -62,7 +51,6 @@ import {
   AgentRuntimeState,
   AgentTurnsPage,
   ConversationTurnState,
-  filterSideChatVisibleTurns,
   PromptQueueItem,
   SessionPromptsSnapshot,
   SideChatBtwResponse,
@@ -82,9 +70,6 @@ import {
   TaskState
 } from '../models/InteractionAndTaskModels';
 import {
-  BrowserElementAnnotation,
-  BrowserTabState,
-  BrowserViewportPreset,
   FileDiffRequest,
   FileDiffResponse,
   FsEntry,
@@ -96,7 +81,6 @@ import {
   FsReadResponse,
   FsSearchRequest,
   FsSearchResponse,
-  FsSuggestRequest,
   GitPullRequestInfo,
   GitStatusRequest,
   GitStatusResponse,
@@ -113,32 +97,18 @@ import {
   CatalogProviderItem,
   GlobalConfigPatch,
   GlobalConfigSnapshot,
-  InstallPluginRequest,
-  MarketplacePluginEntry,
-  McpAuthBeginResult,
-  McpAuthCancelRequest,
-  McpAuthCompleteRequest,
-  McpAuthStatusItem,
-  McpInspectItem,
-  McpInspectRequest,
   McpServerConfig,
   McpServerCreateRequest,
   McpServerEntry,
-  McpServerLocator,
-  McpServerTestRequest,
-  McpServerTestResult,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
-  PluginActionKind,
-  PluginItem,
   ProviderItem,
   ProviderRefreshResult,
   ProviderSaveRequest,
   SetDefaultModelResult,
   resolveThinkingSpec,
   SkillItem,
-  ThinkingSpec,
-  ToolItem
+  ThinkingSpec
 } from '../models/SettingsAndCatalogModels';
 import { WsEventListener, WsResponseFrame, WsServerFrame, WsSessionGlobalEvent, WsTaskOutputFrame, WsTurnsFrame } from
   '../models/WsProtocolFrames';
@@ -169,6 +139,7 @@ import {
 import { EnvelopeOutcome, HttpVerb, isPreviewMediaMime, RcpClient, RcpFileRange, RcpHealthObserver, RcpRequestContext } from '../transport/RcpClient';
 import { util } from '@kit.ArkTS';
 import { RcSocketEngine, RcSocketStateObserver } from '../transport/RcSocketEngine';
+import { RemoteReadCoordinator, RemoteReadResult } from '../transport/RemoteReadCoordinator';
 import { QueryPair, RouteBuilder } from '../transport/RouteBuilder';
 import { decodeContextItemDetail, decodeContextItemsPage, decodeContextSummary } from './LiveContextMappers';
 import { retainTaskOutputTail, TASK_OUTPUT_TAIL_BYTES, trimTaskOutput, utf8ByteLength } from '../transport/TaskOutputCursor';
@@ -186,7 +157,6 @@ import { DEMO_DEVICE_ID, DEMO_SLEEPING_DEVICE_ID } from './MockSeedData';
 import {
   applyServerMetaToCapabilities,
   decodeBatchSessionActionResult,
-  decodeBuiltinCapabilityItem,
   decodeFileDiffResponse,
   decodeFsGrepResponse,
   decodeFsListResponse,
@@ -198,21 +168,14 @@ import {
   decodeHostBrowseResult,
   decodeHostHomeResult,
   decodeLocalSshConfigResponse,
-  decodeOAuthLoginCancelResult,
-  decodeOAuthLoginFlow,
-  decodeOAuthLogoutResult,
   decodeOAuthUsageResult,
   decodeOAuthUserInfoResult,
   decodeRcDevice,
   decodeRelayUserProfile,
   decodeRemoteControlTunnelStatus,
-  decodeServerAuthSnapshot,
   decodeServerMeta,
-  decodeSessionEnvironmentBinding,
-  decodeSessionEnvironments,
   decodeSessionListResponse,
   decodeSessionSummary,
-  decodeSessionWarnings,
   decodeSshHostItem,
   decodeSshHostTestResult,
   decodeTurnFileHistoryChanges,
@@ -233,23 +196,15 @@ import {
   decodeInteractionRespondResult,
   decodeInteractionState,
   decodeListField,
-  decodeMarketplacePluginEntry,
-  decodeMcpAuthBeginResult,
-  decodeMcpAuthStatusItem,
-  decodeMcpInspectItem,
   decodeMcpServerEntry,
-  decodeMcpServerTestResult,
   decodeModelAliasItem,
   decodeModelSwitchConfirmConfig,
-  decodePluginItem,
   decodePromptQueueItem,
   decodeProviderItem,
   decodeProviderRefreshResult,
   decodeSessionPromptsSnapshot,
   decodeSetDefaultModelResult,
   decodeSkillItem,
-  decodeTaskState,
-  decodeToolItem,
   extractSubagentTasksFromItem,
   extractSubagentTasksFromTurns,
   mergeSessionTaskLists
@@ -263,12 +218,10 @@ import {
   encodeFsListRequest,
   encodeFsReadRequest,
   encodeFsSearchRequest,
-  encodeFsSuggestRequest,
   encodeGlobalConfigPatch,
   encodeThinkingConfigPatch,
   encodeGlobalSearchRequest,
   encodeMcpServerConfig,
-  encodeMcpServerLocator,
   encodeProviderSaveRequest,
   encodeQuestionAnswerRequest,
   encodeSaveSshHostRequest,
@@ -330,7 +283,8 @@ function newerSessionEvent(incoming: WsSessionGlobalEvent, previous?: WsSessionG
   return incoming.change !== previous.change || incoming.updateKind !== previous.updateKind ||
     incoming.titleChanged !== previous.titleChanged || incoming.lastPromptChanged !== previous.lastPromptChanged ||
     a.title !== b.title || a.lastPrompt !== b.lastPrompt || a.workspaceId !== b.workspaceId || a.cwd !== b.cwd ||
-    a.activity !== b.activity || a.pendingInteraction !== b.pendingInteraction || a.lastTurnOutcome !== b.lastTurnOutcome ||
+    a.activity !== b.activity || a.pendingInteraction !== b.pendingInteraction ||
+    a.pendingInteractionReported !== b.pendingInteractionReported || a.lastTurnOutcome !== b.lastTurnOutcome ||
     a.archived !== b.archived || a.updatedAt !== b.updatedAt || a.archivedAt !== b.archivedAt;
 }
 
@@ -475,6 +429,9 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
 
   private credentials: IAuthCredentialProvider;
   private readonly rcpClient: RcpClient;
+  private readonly remoteReads: RemoteReadCoordinator = new RemoteReadCoordinator();
+  private readGeneration: number = 0;
+  private readAuthorization: string = '';
   private readonly realtimeChannels: Map<string, LiveRealtimeChannel> = new Map<string, LiveRealtimeChannel>();
   private readonly wsListeners: WsEventListener[] = [];
   private wsReadyGeneration: number = 0;
@@ -518,6 +475,7 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
   }
 
   setCredentialProvider(credentials: IAuthCredentialProvider): void {
+    this.resetRemoteReads();
     this.credentials = credentials;
     this.rcpClient.setCredentialProvider(credentials);
     this.realtimeChannels.forEach((channel: LiveRealtimeChannel): void => {
@@ -582,6 +540,7 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
   resetTarget(): void {
     this.selectionRevision += 1;
     this.targetRevision += 1;
+    this.resetRemoteReads();
     this.stopSleepProbe();
     this.disconnectSockets(true);
     this.activeDeviceId = '';
@@ -637,6 +596,7 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
   }
 
   dispose(): void {
+    this.resetRemoteReads();
     this.stopSleepProbe();
     this.disconnectSockets(true);
     this.rcpClient.dispose();
@@ -655,6 +615,36 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
       allowEmpty204: allowEmpty204,
       isCurrent: (): boolean => this.targetRevision === revision && this.isCurrentRelayAccount()
     };
+  }
+
+  private resetRemoteReads(): void {
+    this.readGeneration += 1;
+    this.readAuthorization = '';
+    this.remoteReads.clear();
+  }
+
+  private currentReadGeneration(): number {
+    const authorization: string = this.mode === 'live_relay'
+      ? JSON.stringify([this.getAccountIdentity(), this.credentials.getRelayCookie(this.region)])
+      : this.credentials.getLocalBearerToken();
+    if (this.readAuthorization !== authorization) {
+      this.resetRemoteReads();
+      this.readAuthorization = authorization;
+    }
+    return this.readGeneration;
+  }
+
+  private readKey(method: string, host: string, params: string[]): string {
+    return JSON.stringify([this.readGeneration, this.activeDeviceId, host, method, ...params]);
+  }
+
+  private readRequest<T extends RemoteReadResult>(method: string, host: string, params: string[],
+    read: (ctx: RcpRequestContext) => Promise<T>, timeoutMs?: number): Promise<T> {
+    const generation: number = this.currentReadGeneration();
+    const ctx: RcpRequestContext = this.reqCtx(timeoutMs);
+    const isCurrent: (() => boolean) | undefined = ctx.isCurrent;
+    ctx.isCurrent = (): boolean => generation === this.currentReadGeneration() && isCurrent?.() === true;
+    return this.remoteReads.run<T>(this.readKey(method, host, params), (): Promise<T> => read(ctx));
   }
 
   resolveHostId(overrideHostId?: string): string {
@@ -823,6 +813,7 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
       if (frame.session.id.length === 0 || !this.rememberSessionEvent(frame)) {
         return;
       }
+      this.remoteReads.forget(this.readKey('listPendingInteractions', frameHostId, [frame.session.id]));
       this.rememberSessionSummary(frame.session, frame.session.hostId);
     } else if (frame.type === 'workspace' && hostId.length > 0) {
       if (frame.workspace.hostId.length > 0 && frame.workspace.hostId !== hostId) {
@@ -845,6 +836,8 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
   private ingestWsFrame(frame: WsServerFrame, hostId: string): void {
     switch (frame.type) {
       case 'interaction':
+        // A caller reacting to this event needs a snapshot started after it.
+        this.remoteReads.forget(this.readKey('listPendingInteractions', hostId, [frame.sessionId]));
         this.rememberInteractionKind(frame.sessionId, hostId, frame.interaction);
         break;
       case 'agent': {
@@ -1462,22 +1455,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return this.region;
   }
 
-  setRegion(region: RelayRegion): void {
-    if (this.region === region) {
-      return;
-    }
-    if (this.mode === 'live_local') {
-      this.region = region;
-      return;
-    }
-    this.configureMode(this.mode, region, this.localBaseUrl);
-    const focus: WorkspaceFocusStore = getWorkspaceFocusStore();
-    if (!focus.isDemoMode) {
-      focus.clearRemoteFocus();
-      focus.remoteAccessState = this.getAccessState();
-    }
-  }
-
   getActiveTarget(): RemoteTargetContext {
     if (this.getAccessState() !== 'target_selected') {
       return { deviceId: '', routeLayer: 'relay', region: this.region };
@@ -1567,6 +1544,7 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
       this.cachedSshHosts.find((item: SshHostItem): boolean => item.id === nextHost);
     if (targetChanged) {
       this.targetRevision += 1;
+      this.resetRemoteReads();
       this.stopSleepProbe();
       if (!focus.isDemoMode) {
         focus.clearRemoteFocus();
@@ -1673,13 +1651,15 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     }
   }
 
-  async refreshMeta(hostId?: string): Promise<ServerMeta> {
+  refreshMeta(hostId?: string): Promise<ServerMeta> {
     const host: string = this.resolveHostId(hostId);
-    const url: string = this.deviceUrl('/api/v1/meta', host);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx(12000));
-    const meta: ServerMeta = decodeServerMeta(outcome.data);
-    this.storeHostMeta(host, meta);
-    return meta;
+    return this.readRequest('refreshMeta', host, [], async (ctx: RcpRequestContext): Promise<ServerMeta> => {
+      const url: string = this.deviceUrl('/api/v1/meta', host);
+      const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, ctx);
+      const meta: ServerMeta = decodeServerMeta(outcome.data);
+      this.storeHostMeta(host, meta);
+      return meta;
+    }, 12000);
   }
 
   private storeHostMeta(host: string, meta: ServerMeta): void {
@@ -1744,10 +1724,10 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
 
   private async requestVersioned(method: HttpVerb, path: string, hostId?: string, body?: string,
     timeoutMs?: number, schemaPath: string = path, query?: QueryPair[], v2Query?: QueryPair[],
-    requireRealtime: boolean = false): Promise<EnvelopeOutcome> {
+    requireRealtime: boolean = false, readContext?: RcpRequestContext): Promise<EnvelopeOutcome> {
     const host: string = this.resolveHostId(hostId);
     const revision: number = this.targetRevision;
-    const ctx: RcpRequestContext = this.reqCtx(timeoutMs);
+    const ctx: RcpRequestContext = readContext ?? this.reqCtx(timeoutMs);
     const v2Path: string = path.replace('/api/v1/', '/api/v2/');
     const v2SchemaPath: string = schemaPath.replace('/api/v1/', '/api/v2/');
     const verb: string = method.toLowerCase();
@@ -1824,20 +1804,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     }
     const raw: JsonRaw = await this.rcpClient.requestRelayRaw('GET', this.relayUrl('/auth/me'), this.reqCtx(10000));
     return decodeRelayUserProfile(raw);
-  }
-
-  async exchangeRelayOAuthToken(request: RelayOAuthExchangeRequest): Promise<void> {
-    const payload: JsonMap = {
-      'access_token': request.accessToken,
-      'refresh_token': request.refreshToken,
-      'expires_in': request.expiresIn
-    };
-    await this.rcpClient.requestRelayRaw(
-      'POST',
-      this.relayUrl('/auth/exchange'),
-      this.reqCtx(12000, true),
-      stringifyJson(payload)
-    );
   }
 
   async logoutRelay(): Promise<void> {
@@ -1998,47 +1964,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return decodeWorkspaceItem(outcome.data);
   }
 
-  async updateWorkspace(workspaceId: string, request: UpdateWorkspaceRequest, hostId?: string): Promise<WorkspaceItem> {
-    const payload: JsonMap = {};
-    if (request.name !== undefined) {
-      payload['name'] = request.name;
-    }
-    if (request.additionalDirs !== undefined) {
-      payload['additional_dirs'] = request.additionalDirs;
-    }
-    const url: string = this.deviceUrl(`/api/v1/workspaces/${RouteBuilder.encodePathSegment(workspaceId)}`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'PATCH',
-      url,
-      this.reqCtx(),
-      stringifyJson(payload)
-    );
-    return decodeWorkspaceItem(outcome.data);
-  }
-
-  async deleteWorkspace(workspaceId: string, hostId?: string): Promise<boolean> {
-    const url: string = this.deviceUrl(`/api/v1/workspaces/${RouteBuilder.encodePathSegment(workspaceId)}`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('DELETE', url, this.reqCtx(undefined, true));
-    return getBoolean(asJsonMap(outcome.data), 'deleted', true);
-  }
-
-  async promoteWorkspacePrimaryDir(workspaceId: string, path: string, hostId?: string): Promise<WorkspaceItem> {
-    const url: string = this.deviceUrl(`/api/v1/workspaces/${RouteBuilder.encodePathSegment(workspaceId)}/primary`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx(),
-      stringifyMap({ 'path': path })
-    );
-    return decodeWorkspaceItem(outcome.data);
-  }
-
-  async getWorkspaceTrust(workspaceId: string, hostId?: string): Promise<boolean> {
-    const url: string = this.deviceUrl(`/api/v1/workspaces/${RouteBuilder.encodePathSegment(workspaceId)}/trust`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return getBoolean(asJsonMap(outcome.data), 'trusted', false);
-  }
-
   async setWorkspaceTrust(workspaceId: string, trusted: boolean, hostId?: string): Promise<boolean> {
     const suffix: string = trusted ? 'trust' : 'untrust';
     const url: string = this.deviceUrl(`/api/v1/workspaces/${RouteBuilder.encodePathSegment(workspaceId)}/${suffix}`, hostId);
@@ -2176,12 +2101,20 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     if (changes.lastPrompt !== undefined && eventCanUpdateSession(changes.lastPrompt, snapshotTime)) {
       item.lastPrompt = changes.lastPrompt.session.lastPrompt;
     }
+    const pendingSummary: WsSessionGlobalEvent | undefined = summary?.session.pendingInteractionReported === true &&
+      eventCanUpdateSession(summary, snapshotTime) ? summary : undefined;
+    if (pendingSummary !== undefined) {
+      item.pendingInteraction = pendingSummary.session.pendingInteraction;
+      item.pendingInteractionReported = true;
+    }
     if (changes.work !== undefined && eventCanUpdateSession(changes.work, snapshotTime)) {
       if (changes.work.session.activityReported !== false) {
         item.activity = changes.work.session.activity;
       }
-      if (changes.work.session.pendingInteractionReported !== false) {
+      if (changes.work.session.pendingInteractionReported !== false &&
+        (pendingSummary === undefined || eventTimestamp(changes.work) >= eventTimestamp(pendingSummary))) {
         item.pendingInteraction = changes.work.session.pendingInteraction;
+        item.pendingInteractionReported = true;
       }
       item.lastTurnOutcome = changes.work.session.lastTurnOutcome ?? item.lastTurnOutcome;
     }
@@ -2189,9 +2122,9 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
   }
 
   private legacySessionQuery(query: SessionListQuery, params: QueryPair[]): QueryPair[] {
-    const old: QueryPair[] = params.filter((pair: QueryPair): boolean => [
-      'before_id', 'after_id', 'page_size', 'busy', 'workspace_id'
-    ].includes(pair.key));
+    const old: QueryPair[] = params.filter((pair: QueryPair): boolean => pair.key === 'workspace_id'
+      ? pair.value === query.workspaceId
+      : ['before_id', 'after_id', 'page_size', 'busy'].includes(pair.key));
     if (query.archivedOnly === true || query.archived === 'true') {
       old.push({ key: 'archived_only', value: 'true' });
     } else if (query.archived === 'all' || (query.archived === undefined && query.includeArchive === true)) {
@@ -2203,17 +2136,17 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return old;
   }
 
-  async listSessions(query?: SessionListQuery): Promise<SessionListResponse> {
+  listSessions(query?: SessionListQuery): Promise<SessionListResponse> {
     if (this.getAccessState() !== 'target_selected') {
-      return decodeSessionListResponse(undefined);
+      return Promise.resolve(decodeSessionListResponse(undefined));
     }
-    const requested: SessionListQuery = query ?? {};
+    const token: string = query?.pageToken ?? '';
+    const requested: SessionListQuery = withSessionListPageToken(query ?? {}, token);
+    requested.pageSize = requested.pageSize ?? 50;
     const host: string = requested.includeHosts === true ? '' : this.resolveHostId();
     const revision: number = this.targetRevision;
-    const token: string = requested.pageToken ?? '';
     const legacyCursor: RegExpExecArray | null = /^legacy-session-v1:(before|after):(.+)$/.exec(token);
     const usable: SessionListQuery = withSessionListPageToken(requested, token);
-    usable.pageSize = usable.pageSize ?? 50;
     if (token.length > 0) {
       usable.page = undefined;
       usable.beforeId = undefined;
@@ -2232,46 +2165,50 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     const route: string = '/api/v1/sessions';
     const v1Query: QueryPair[] = oldHost && (legacyCursor !== null || token.length === 0)
       ? this.legacySessionQuery(usable, queryPairs) : queryPairs;
-    const outcome: EnvelopeOutcome = legacyCursor !== null
-      ? await this.rcpClient.requestDeviceEnvelope('GET', this.deviceUrl(route, host, v1Query), this.reqCtx())
-      : await this.requestVersioned('GET', route, host, undefined, undefined, route, v1Query,
-        buildLegacySessionListQuery(usable));
-    if (revision !== this.targetRevision || !this.isCurrentRelayAccount()) {
-      throw this.supersededSelectionError();
-    }
-    const page: SessionListResponse = decodeSessionListResponse(outcome.data);
-    const usingV2: boolean = this.versionedRoutes.get(host)?.has(`get ${route}`) === true;
-    if (page.hasMore && (page.nextPageToken?.length ?? 0) === 0 && !usingV2 && (oldHost || usable.page === undefined)) {
-      const last: SessionSummary | undefined = page.items[page.items.length - 1];
-      if (last !== undefined && last.id.length > 0) {
-        const direction: string = (usable.afterId !== undefined || (!oldHost && usable.sort === 'updated_at_asc'))
-          ? 'after' : 'before';
-        page.nextPageToken = `${LEGACY_SESSION_CURSOR}${direction}:${last.id}`;
-      }
-    }
-    if (token.length > 0 && page.nextPageToken === token) {
-      throw new RemoteApiError({
-        message: '服务端会话列表游标没有前进。', bizCode: RemoteErrorCode.PAGE_TOKEN_MISMATCH,
-        recoverable: false
-      });
-    }
+    const v2Query: QueryPair[] = buildLegacySessionListQuery(usable);
     const querySignature: string = JSON.stringify(buildSessionListQuery(requested).filter((pair: QueryPair): boolean =>
       pair.key !== 'page_token'));
-    const chain: string = this.sessionIdentity(host, querySignature);
-    const seen: Set<string> = new Set<string>(this.sessionPageChains.get(`${chain}|${token}`) ?? []);
-    this.reconcileSessionPage(page, host, usable, seen);
-    if (page.hasMore && page.nextPageToken !== undefined) {
-      const key: string = `${chain}|${page.nextPageToken}`;
-      this.sessionPageChains.delete(key);
-      this.sessionPageChains.set(key, seen);
-      if (this.sessionPageChains.size > SESSION_PAGE_CHAIN_LIMIT) {
-        const oldest: string | undefined = this.sessionPageChains.keys().next().value;
-        if (oldest !== undefined) {
-          this.sessionPageChains.delete(oldest);
+    const params: string[] = [token, String(oldHost), querySignature, JSON.stringify(v1Query), JSON.stringify(v2Query)];
+    return this.readRequest('listSessions', host, params, async (ctx: RcpRequestContext): Promise<SessionListResponse> => {
+      const outcome: EnvelopeOutcome = legacyCursor !== null
+        ? await this.rcpClient.requestDeviceEnvelope('GET', this.deviceUrl(route, host, v1Query), ctx)
+        : await this.requestVersioned('GET', route, host, undefined, undefined, route, v1Query,
+          v2Query, false, ctx);
+      if (revision !== this.targetRevision || !this.isCurrentRelayAccount()) {
+        throw this.supersededSelectionError();
+      }
+      const page: SessionListResponse = decodeSessionListResponse(outcome.data);
+      const usingV2: boolean = this.versionedRoutes.get(host)?.has(`get ${route}`) === true;
+      if (page.hasMore && (page.nextPageToken?.length ?? 0) === 0 && !usingV2 && (oldHost || usable.page === undefined)) {
+        const last: SessionSummary | undefined = page.items[page.items.length - 1];
+        if (last !== undefined && last.id.length > 0) {
+          const direction: string = (usable.afterId !== undefined || (!oldHost && usable.sort === 'updated_at_asc'))
+            ? 'after' : 'before';
+          page.nextPageToken = `${LEGACY_SESSION_CURSOR}${direction}:${last.id}`;
         }
       }
-    }
-    return page;
+      if (token.length > 0 && page.nextPageToken === token) {
+        throw new RemoteApiError({
+          message: '服务端会话列表游标没有前进。', bizCode: RemoteErrorCode.PAGE_TOKEN_MISMATCH,
+          recoverable: false
+        });
+      }
+      const chain: string = this.sessionIdentity(host, querySignature);
+      const seen: Set<string> = new Set<string>(this.sessionPageChains.get(`${chain}|${token}`) ?? []);
+      this.reconcileSessionPage(page, host, usable, seen);
+      if (page.hasMore && page.nextPageToken !== undefined) {
+        const key: string = `${chain}|${page.nextPageToken}`;
+        this.sessionPageChains.delete(key);
+        this.sessionPageChains.set(key, seen);
+        if (this.sessionPageChains.size > SESSION_PAGE_CHAIN_LIMIT) {
+          const oldest: string | undefined = this.sessionPageChains.keys().next().value;
+          if (oldest !== undefined) {
+            this.sessionPageChains.delete(oldest);
+          }
+        }
+      }
+      return page;
+    });
   }
 
   private reconcileSessionPage(page: SessionListResponse, host: string, query: SessionListQuery, seen: Set<string>): void {
@@ -2339,16 +2276,19 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return this.rememberSessionSummary(decodeSessionSummary(outcome.data), host);
   }
 
-  async getSession(sessionId: string, includeHosts?: boolean, hostId?: string): Promise<SessionSummary> {
+  getSession(sessionId: string, includeHosts?: boolean, hostId?: string): Promise<SessionSummary> {
     const query: QueryPair[] = includeHosts === true ? [{ key: 'hosts', value: 'include' }] : [];
     const host: string = hostId?.trim() ?? this.realtimeSessionHosts.get(sessionId) ?? this.resolveHostId();
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}`, host, query);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    const summary: SessionSummary = decodeSessionSummary(outcome.data);
-    if (summary.id !== sessionId || (host.length > 0 && summary.hostId.trim().length > 0 && summary.hostId.trim() !== host)) {
-      throw this.sessionHostError();
-    }
-    return this.rememberSessionSummary(summary, host);
+    return this.readRequest('getSession', host, [sessionId, String(includeHosts === true)],
+      async (ctx: RcpRequestContext): Promise<SessionSummary> => {
+        const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}`, host, query);
+        const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, ctx);
+        const summary: SessionSummary = decodeSessionSummary(outcome.data);
+        if (summary.id !== sessionId || (host.length > 0 && summary.hostId.trim().length > 0 && summary.hostId.trim() !== host)) {
+          throw this.sessionHostError();
+        }
+        return this.rememberSessionSummary(summary, host);
+      });
   }
 
   async updateSessionProfile(
@@ -2388,24 +2328,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return getString(asJsonMap(outcome.data), 'title');
   }
 
-  async getSessionWarnings(sessionId: string, hostId?: string): Promise<SessionWarning[]> {
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/warnings`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeSessionWarnings(outcome.data);
-  }
-
-  async getSessionEnvironment(sessionId: string, hostId?: string): Promise<SessionEnvironmentBinding> {
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/environment`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeSessionEnvironmentBinding(outcome.data);
-  }
-
-  async getSessionEnvironments(sessionId: string, hostId?: string): Promise<SessionEnvironmentInfo[]> {
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/environments`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeSessionEnvironments(outcome.data);
-  }
-
   async cancelSession(sessionId: string, request?: CancelSessionRequest, hostId?: string): Promise<boolean> {
     const payload: JsonMap = {};
     if (request !== undefined) {
@@ -2420,22 +2342,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return getBoolean(asJsonMap(outcome.data), 'cancelled', true);
   }
 
-  async waitSessionIdle(sessionId: string, timeoutMs?: number, hostId?: string): Promise<SessionSummary> {
-    const payload: JsonMap = {};
-    if (timeoutMs !== undefined) {
-      payload['timeout_ms'] = timeoutMs;
-    }
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}:wait`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx((timeoutMs ?? 30000) + 5000),
-      stringifyJson(payload)
-    );
-    const m: JsonMap | undefined = asJsonMap(outcome.data);
-    return decodeSessionSummary(getMap(m, 'session') ?? m);
-  }
-
   async archiveSession(sessionId: string, hostId?: string): Promise<boolean> {
     const outcome: EnvelopeOutcome = await this.requestSessionMutation(sessionId, ':archive', hostId);
     return getBoolean(asJsonMap(outcome.data), 'archived', true);
@@ -2447,14 +2353,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
   }
 
   async batchArchiveSessions(ids: string[], hostId?: string): Promise<BatchSessionActionResult> {
-    return this.batchSessionMutation('archive', ids, hostId);
-  }
-
-  async batchRestoreSessions(ids: string[], hostId?: string): Promise<BatchSessionActionResult> {
-    return this.batchSessionMutation('restore', ids, hostId);
-  }
-
-  private async batchSessionMutation(action: 'archive' | 'restore', ids: string[], hostId?: string): Promise<BatchSessionActionResult> {
     const revision: number = this.targetRevision;
     let host: string | undefined = hostId?.trim();
     for (let i: number = 0; i < ids.length; i++) {
@@ -2468,7 +2366,7 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
       throw this.sessionHostError();
     }
     this.requireReadyChannel(host, revision);
-    const path: string = `/api/v1/sessions:${action}`;
+    const path: string = '/api/v1/sessions:archive';
     const outcome: EnvelopeOutcome = await this.requestVersioned('POST', path, host, stringifyMap({ 'ids': ids }),
       undefined, path, undefined, undefined, true);
     return decodeBatchSessionActionResult(outcome.data);
@@ -2634,13 +2532,14 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     }
   }
 
-  async listAgentTurns(
+  listAgentTurns(
     sessionId: string,
     agentId: string,
     beforeOrdinal?: number,
     pageSize?: number,
     hostId?: string
   ): Promise<AgentTurnsPage> {
+    const host: string = this.resolveHostId(hostId);
     const query: QueryPair[] = [];
     if (beforeOrdinal !== undefined) {
       query.push({ key: 'before_ordinal', value: String(beforeOrdinal) });
@@ -2648,95 +2547,90 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     if (pageSize !== undefined) {
       query.push({ key: 'page_size', value: String(pageSize) });
     }
-    const url: string = this.deviceUrl(
-      `/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/agents/${RouteBuilder.encodePathSegment(agentId)}/turns`,
-      hostId,
-      query
-    );
-    const ctx: RcpRequestContext = this.reqCtx();
-    try {
-      const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, ctx);
-      const page: AgentTurnsPage = decodeAgentTurnsPage(outcome.data);
-      if (agentId === 'main') {
-        const key: string = this.cacheKey(sessionId, 'main', this.resolveHostId(hostId));
-        this.mergeDiscoveredTasks(key, extractSubagentTasksFromTurns(sessionId, page.turns), beforeOrdinal === undefined);
-      }
-      return page;
-    } catch (err) {
-      if (!(err instanceof RemoteApiError) || ctx.isCurrent?.() !== true) {
-        throw err as Error;
-      }
-      if (err.bizCode === 40401) {
-        return { turns: [], hasMore: false };
-      }
-      if (err.httpStatus !== 404) {
-        throw err as Error;
-      }
-      const transcriptUrl: string = this.deviceUrl(
-        `/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/transcript`,
-        hostId,
-        [{ key: 'agent_id', value: agentId }]
-      );
-      try {
-        const legacyOutcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', transcriptUrl, ctx);
-        const fullPage: AgentTurnsPage = decodeLegacyTranscriptPage(legacyOutcome.data);
-        if (agentId === 'main') {
-          applyLegacyTranscriptRuntime(legacyOutcome.data, this.ensureRuntimeState(sessionId, 'main', hostId));
-          this.recordLegacyTranscriptTasks(sessionId, hostId, legacyOutcome.data, fullPage.turns);
+    return this.readRequest('listAgentTurns', host, [sessionId, agentId, JSON.stringify(query)],
+      async (ctx: RcpRequestContext): Promise<AgentTurnsPage> => {
+        const url: string = this.deviceUrl(
+          `/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/agents/${RouteBuilder.encodePathSegment(agentId)}/turns`,
+          host,
+          query
+        );
+        try {
+          const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, ctx);
+          const page: AgentTurnsPage = decodeAgentTurnsPage(outcome.data);
+          if (agentId === 'main') {
+            const key: string = this.cacheKey(sessionId, 'main', host);
+            this.mergeDiscoveredTasks(key, extractSubagentTasksFromTurns(sessionId, page.turns), beforeOrdinal === undefined);
+          }
+          return page;
+        } catch (err) {
+          if (!(err instanceof RemoteApiError) || ctx.isCurrent?.() !== true) {
+            throw err as Error;
+          }
+          if (err.bizCode === 40401) {
+            return { turns: [], hasMore: false };
+          }
+          if (err.httpStatus !== 404) {
+            throw err as Error;
+          }
+          const transcriptUrl: string = this.deviceUrl(
+            `/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/transcript`,
+            host,
+            [{ key: 'agent_id', value: agentId }]
+          );
+          try {
+            const legacyOutcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', transcriptUrl, ctx);
+            const fullPage: AgentTurnsPage = decodeLegacyTranscriptPage(legacyOutcome.data);
+            if (agentId === 'main') {
+              applyLegacyTranscriptRuntime(legacyOutcome.data, this.ensureRuntimeState(sessionId, 'main', host));
+              this.recordLegacyTranscriptTasks(sessionId, host, legacyOutcome.data, fullPage.turns);
+            }
+            let filtered: ConversationTurnState[] = fullPage.turns;
+            if (beforeOrdinal !== undefined) {
+              filtered = filtered.filter((t: ConversationTurnState): boolean => t.ordinal < beforeOrdinal);
+            }
+            if (pageSize !== undefined && pageSize > 0 && filtered.length > pageSize) {
+              return {
+                turns: filtered.slice(filtered.length - pageSize),
+                hasMore: true
+              };
+            }
+            return {
+              turns: filtered,
+              hasMore: beforeOrdinal === undefined ? fullPage.hasMore : false
+            };
+          } catch (legacyErr) {
+            if (legacyErr instanceof RemoteApiError && legacyErr.bizCode === 40401) {
+              return { turns: [], hasMore: false };
+            }
+            throw legacyErr as Error;
+          }
         }
-        let filtered: ConversationTurnState[] = fullPage.turns;
-        if (beforeOrdinal !== undefined) {
-          filtered = filtered.filter((t: ConversationTurnState): boolean => t.ordinal < beforeOrdinal);
-        }
-        if (pageSize !== undefined && pageSize > 0 && filtered.length > pageSize) {
-          return {
-            turns: filtered.slice(filtered.length - pageSize),
-            hasMore: true
-          };
-        }
-        return {
-          turns: filtered,
-          hasMore: beforeOrdinal === undefined ? fullPage.hasMore : false
-        };
-      } catch (legacyErr) {
-        if (legacyErr instanceof RemoteApiError && legacyErr.bizCode === 40401) {
-          return { turns: [], hasMore: false };
-        }
-        throw legacyErr as Error;
-      }
-    }
+      });
   }
 
-  async listSideChatVisibleTurns(
-    sessionId: string,
-    agentId: string,
-    beforeOrdinal?: number,
-    pageSize?: number,
-    hostId?: string
-  ): Promise<AgentTurnsPage> {
-    const page: AgentTurnsPage = await this.listAgentTurns(sessionId, agentId, beforeOrdinal, pageSize, hostId);
-    return { turns: filterSideChatVisibleTurns(page.turns), hasMore: page.hasMore };
-  }
-
-  async getAgentRuntimeSnapshot(
+  getAgentRuntimeSnapshot(
     sessionId: string,
     agentId?: string,
     hostId?: string
   ): Promise<AgentRuntimeState> {
     const targetAgent: string = (agentId !== undefined && agentId.length > 0) ? agentId : 'main';
-    const state: AgentRuntimeState = this.ensureRuntimeState(sessionId, targetAgent, hostId);
-    if (targetAgent === 'main' && this.capabilities.protocolTier === 'legacy_2_4' && state.model.length === 0) {
-      const statusUrl: string = this.deviceUrl(
-        `/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/status`,
-        hostId
-      );
-      try {
-        const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', statusUrl, this.reqCtx());
-        applyLegacySessionStatus(outcome.data, state);
-      } catch (_err) {
-      }
-    }
-    return state;
+    const host: string = this.resolveHostId(hostId);
+    return this.readRequest('getAgentRuntimeSnapshot', host, [sessionId, targetAgent],
+      async (ctx: RcpRequestContext): Promise<AgentRuntimeState> => {
+        const state: AgentRuntimeState = this.ensureRuntimeState(sessionId, targetAgent, host);
+        if (targetAgent === 'main' && this.capabilities.protocolTier === 'legacy_2_4' && state.model.length === 0) {
+          const statusUrl: string = this.deviceUrl(
+            `/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/status`,
+            host
+          );
+          try {
+            const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', statusUrl, ctx);
+            applyLegacySessionStatus(outcome.data, state);
+          } catch (_err) {
+          }
+        }
+        return state;
+      });
   }
 
   async listSessionTasks(
@@ -2780,17 +2674,33 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return { state: tasks.length === 0 ? 'ready_empty' : 'ready', listenerConfirmed: true, tasks: tasks };
   }
 
-  async listPrompts(sessionId: string, hostId?: string): Promise<SessionPromptsSnapshot> {
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/prompts`, hostId);
-    try {
-      const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-      return decodeSessionPromptsSnapshot(outcome.data);
-    } catch (err) {
-      if (err instanceof RemoteApiError && (err.httpStatus === 404 || err.bizCode === 40401)) {
-        return { active: undefined, queued: [] };
-      }
-      throw err as Error;
-    }
+  listPrompts(sessionId: string, hostId?: string): Promise<SessionPromptsSnapshot> {
+    const host: string = this.resolveHostId(hostId);
+    const legacy: boolean = this.hostMeta.get(host)?.protocolTier === 'legacy_2_4';
+    return this.readRequest('listPrompts', host, [sessionId, String(legacy)],
+      async (ctx: RcpRequestContext): Promise<SessionPromptsSnapshot> => {
+        const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/prompts`, host);
+        try {
+          const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, ctx);
+          return decodeSessionPromptsSnapshot(outcome.data);
+        } catch (err) {
+          if (err instanceof RemoteApiError) {
+            if (err.bizCode === RemoteErrorCode.SESSION_NOT_FOUND) {
+              return { active: undefined, queued: [] };
+            }
+            if (err.httpStatus === 404 && err.bizCode === 404) {
+              if (legacy) {
+                return { active: undefined, queued: [] };
+              }
+              throw new RemoteApiError({
+                message: '当前宿主未提供提示词队列接口。', httpStatus: err.httpStatus,
+                bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED, requestId: err.requestId, recoverable: false
+              });
+            }
+          }
+          throw err as Error;
+        }
+      });
   }
 
   async submitPrompt(sessionId: string, request: SubmitPromptRequest, hostId?: string): Promise<PromptQueueItem> {
@@ -3058,36 +2968,58 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
       { agentId: agentId }, hostId));
   }
 
-  async listPendingInteractions(sessionId: string, hostId?: string): Promise<InteractionState[]> {
-    const revision: number = this.targetRevision;
-    const host: string = hostId?.trim() ?? this.realtimeSessionHosts.get(sessionId) ??
-      await this.resolveSessionHost(sessionId);
-    if (revision !== this.targetRevision || !this.isCurrentRelayAccount()) {
-      throw this.supersededSelectionError();
+  listPendingInteractions(sessionId: string, hostId?: string): Promise<InteractionState[]> {
+    const host: string | undefined = hostId?.trim() ?? this.realtimeSessionHosts.get(sessionId);
+    if (host !== undefined) {
+      return this.readPendingInteractions(sessionId, host);
     }
-    const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/interactions`, host);
-    let outcome: EnvelopeOutcome;
-    try {
-      outcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    } catch (err) {
-      if (err instanceof RemoteApiError && (err.httpStatus === 404 || err.bizCode === 40401)) {
-        return [];
+    const generation: number = this.currentReadGeneration();
+    return this.resolveSessionHost(sessionId).then((resolvedHost: string): Promise<InteractionState[]> => {
+      if (generation !== this.currentReadGeneration() || !this.isCurrentRelayAccount()) {
+        throw this.supersededSelectionError();
       }
-      throw err as Error;
-    }
-    const items: JsonList = unwrapList(outcome.data, ['items']);
-    if (items.length > 0) {
-      this.bindSessionHost(sessionId, host);
-    }
-    const interactions: InteractionState[] = [];
-    for (let i: number = 0; i < items.length; i++) {
-      const interaction: InteractionState | undefined = decodeInteractionState(items[i], sessionId, 'main');
-      if (interaction !== undefined) {
-        this.rememberInteractionKind(sessionId, host, interaction);
-        interactions.push(interaction);
-      }
-    }
-    return interactions;
+      return this.readPendingInteractions(sessionId, resolvedHost);
+    });
+  }
+
+  private readPendingInteractions(sessionId: string, host: string): Promise<InteractionState[]> {
+    return this.readRequest('listPendingInteractions', host, [sessionId],
+      async (ctx: RcpRequestContext): Promise<InteractionState[]> => {
+        if (!this.isCurrentRelayAccount()) {
+          throw this.supersededSelectionError();
+        }
+        const url: string = this.deviceUrl(`/api/v1/sessions/${RouteBuilder.encodePathSegment(sessionId)}/interactions`, host);
+        let outcome: EnvelopeOutcome;
+        try {
+          outcome = await this.rcpClient.requestDeviceEnvelope('GET', url, ctx);
+        } catch (err) {
+          if (err instanceof RemoteApiError && err.bizCode === 40401) {
+            return [];
+          }
+          if (err instanceof RemoteApiError && err.httpStatus === 404) {
+            throw new RemoteApiError({
+              message: '当前宿主未提供待处理交互列表接口。',
+              httpStatus: 404,
+              bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED,
+              recoverable: false
+            });
+          }
+          throw err as Error;
+        }
+        const items: JsonList = unwrapList(outcome.data, ['items']);
+        if (items.length > 0) {
+          this.bindSessionHost(sessionId, host);
+        }
+        const interactions: InteractionState[] = [];
+        for (let i: number = 0; i < items.length; i++) {
+          const interaction: InteractionState | undefined = decodeInteractionState(items[i], sessionId, 'main', 'pending');
+          if (interaction !== undefined) {
+            this.rememberInteractionKind(sessionId, host, interaction);
+            interactions.push(interaction);
+          }
+        }
+        return interactions;
+      });
   }
 
   private rememberInteractionKind(sessionId: string, hostId: string, interaction: InteractionState): void {
@@ -3455,17 +3387,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     return decodeFsGrepResponse(outcome.data);
   }
 
-  async suggestWorkspaceFiles(workspace: string, request: FsSuggestRequest, hostId?: string): Promise<FsSearchResponse> {
-    const url: string = this.deviceUrl('/api/v1/workspace/fs:suggest', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx(),
-      encodeFsSuggestRequest(workspace, request)
-    );
-    return decodeFsSearchResponse(outcome.data);
-  }
-
   async getGitStatus(sessionId: string, request?: GitStatusRequest, hostId?: string): Promise<GitStatusResponse> {
     const payload: JsonMap = {};
     if (request !== undefined) {
@@ -3775,34 +3696,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     }
   }
 
-  private unsupportedBrowserError(): RemoteApiError {
-    return new RemoteApiError({
-      message: '当前公网远程协议暂未开放桌面内置浏览器远端控制能力。',
-      bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED,
-      recoverable: false
-    });
-  }
-
-  async getBrowserState(_sessionId: string): Promise<BrowserTabState> {
-    throw this.unsupportedBrowserError();
-  }
-
-  async navigateBrowser(_sessionId: string, _url: string): Promise<BrowserTabState> {
-    throw this.unsupportedBrowserError();
-  }
-
-  async setBrowserViewport(_sessionId: string, _viewport: BrowserViewportPreset): Promise<BrowserTabState> {
-    throw this.unsupportedBrowserError();
-  }
-
-  async setBrowserTakeover(_sessionId: string, _manualTakeover: boolean): Promise<BrowserTabState> {
-    throw this.unsupportedBrowserError();
-  }
-
-  async submitBrowserAnnotation(_sessionId: string, _annotation: BrowserElementAnnotation): Promise<void> {
-    throw this.unsupportedBrowserError();
-  }
-
   async getConfig(hostId?: string): Promise<GlobalConfigSnapshot> {
     const url: string = this.deviceUrl('/api/v1/config', hostId);
     const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
@@ -3893,68 +3786,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     }
   }
 
-  async getAuthSnapshot(hostId?: string): Promise<ServerAuthSnapshot> {
-    const url: string = this.deviceUrl('/api/v1/auth', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeServerAuthSnapshot(outcome.data);
-  }
-
-  async startOAuthLogin(request?: OAuthLoginStartRequest, hostId?: string): Promise<OAuthLoginFlow> {
-    const payload: JsonMap = {};
-    if (request !== undefined) {
-      if (request.provider !== undefined) {
-        payload['provider'] = request.provider;
-      }
-      if (request.region !== undefined) {
-        payload['region'] = request.region;
-      }
-    }
-    const url: string = this.deviceUrl('/api/v1/oauth/login', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx(),
-      stringifyJson(payload)
-    );
-    const flow: OAuthLoginFlow | undefined = decodeOAuthLoginFlow(outcome.data);
-    if (flow === undefined) {
-      throw new RemoteApiError({
-        message: '启动 OAuth 登录流失败',
-        bizCode: RemoteErrorCode.INTERNAL_ERROR
-      });
-    }
-    return flow;
-  }
-
-  async pollOAuthLogin(provider?: string, hostId?: string): Promise<OAuthLoginFlow | undefined> {
-    const query: QueryPair[] = provider !== undefined ? [{ key: 'provider', value: provider }] : [];
-    const url: string = this.deviceUrl('/api/v1/oauth/login', hostId, query);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeOAuthLoginFlow(outcome.data);
-  }
-
-  async cancelOAuthLogin(provider?: string, hostId?: string): Promise<OAuthLoginCancelResult> {
-    const query: QueryPair[] = provider !== undefined ? [{ key: 'provider', value: provider }] : [];
-    const url: string = this.deviceUrl('/api/v1/oauth/login', hostId, query);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('DELETE', url, this.reqCtx());
-    return decodeOAuthLoginCancelResult(outcome.data);
-  }
-
-  async logoutManagedOAuth(provider?: string, hostId?: string): Promise<OAuthLogoutResult> {
-    const payload: JsonMap = {};
-    if (provider !== undefined) {
-      payload['provider'] = provider;
-    }
-    const url: string = this.deviceUrl('/api/v1/oauth/logout', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx(),
-      stringifyJson(payload)
-    );
-    return decodeOAuthLogoutResult(outcome.data);
-  }
-
   async getOAuthUsage(provider?: string, hostId?: string): Promise<OAuthUsageResult> {
     const query: QueryPair[] = provider !== undefined ? [{ key: 'provider', value: provider }] : [];
     const url: string = this.deviceUrl('/api/v1/oauth/usage', hostId, query);
@@ -4038,12 +3869,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     const url: string = this.deviceUrl('/api/v1/providers', hostId);
     const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
     return decodeListField(outcome.data, 'providers', decodeProviderItem, 'items');
-  }
-
-  async getProvider(providerId: string, hostId?: string): Promise<ProviderItem> {
-    const url: string = this.deviceUrl(`/api/v1/providers/${RouteBuilder.encodePathSegment(providerId)}`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeProviderItem(outcome.data);
   }
 
   async createProvider(request: ProviderSaveRequest, hostId?: string): Promise<ProviderItem> {
@@ -4130,15 +3955,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     const outcome: EnvelopeOutcome = await this.requestSessionMutation(sessionId,
       `/skills/${RouteBuilder.encodePathSegment(skillName)}:activate`, hostId, stringifyJson(payload));
     return decodeActivateSkillResult(outcome.data, skillName);
-  }
-
-  async listTools(sessionId?: string, hostId?: string): Promise<ToolItem[]> {
-    const query: QueryPair[] = (sessionId !== undefined && sessionId.length > 0)
-      ? [{ key: 'session_id', value: sessionId }]
-      : [];
-    const url: string = this.deviceUrl('/api/v1/tools', hostId, query);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeListField(outcome.data, 'tools', decodeToolItem);
   }
 
   private usesLegacyMcp(host: string): boolean {
@@ -4263,19 +4079,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
     });
   }
 
-  async createMcpServer(request: McpServerCreateRequest, hostId?: string): Promise<McpServerEntry[]> {
-    const host: string = this.resolveHostId(hostId);
-    return this.writeMcp(host, async (ctx: RcpRequestContext): Promise<McpServerEntry[]> => {
-      const outcome: EnvelopeOutcome = await this.requestMcpOperation('POST', 'servers', host, ctx,
-        (legacy: boolean): JsonMap => {
-          const payload: JsonMap = encodeMcpServerConfig(request.config, legacy);
-          payload['name'] = request.name;
-          return payload;
-        });
-      return this.mcpListItems(outcome).map(decodeMcpServerEntry);
-    });
-  }
-
   async updateMcpServer(name: string, request: McpServerCreateRequest | McpServerConfig, cwdOrHostId?: string,
     hostId?: string): Promise<McpServerEntry[]> {
     const wrapped: McpServerCreateRequest = request as McpServerCreateRequest;
@@ -4288,163 +4091,6 @@ export class LiveRemoteDataSource implements IRemoteDataSource {
         host, ctx, (legacy: boolean): JsonMap => encodeMcpServerConfig(config, legacy), query, 'servers/{name}');
       return this.mcpListItems(outcome).map(decodeMcpServerEntry);
     });
-  }
-
-  async deleteMcpServer(name: string, hostId?: string): Promise<McpServerEntry[]> {
-    const host: string = this.resolveHostId(hostId);
-    return this.writeMcp(host, async (ctx: RcpRequestContext): Promise<McpServerEntry[]> => {
-      const outcome: EnvelopeOutcome = await this.requestMcpOperation('DELETE', `servers/${RouteBuilder.encodePathSegment(name)}`,
-        host, ctx, undefined, undefined, 'servers/{name}');
-      return this.mcpListItems(outcome).map(decodeMcpServerEntry);
-    });
-  }
-
-  async inspectMcpServers(request?: McpInspectRequest, hostId?: string): Promise<McpInspectItem[]> {
-    const outcome: EnvelopeOutcome = await this.requestMcpOperation('POST', 'servers:inspect', this.resolveHostId(hostId),
-      this.reqCtx(), (legacy: boolean): JsonMap => {
-        const payload: JsonMap = { 'cwd': request?.cwd };
-        if (request?.targets !== undefined) {
-          payload['targets'] = request.targets.map((target: McpServerLocator): JsonMap => encodeMcpServerLocator(target, legacy));
-        }
-        return payload;
-      });
-    return decodeListField(outcome.data, 'items', decodeMcpInspectItem);
-  }
-
-  async testMcpServer(request: McpServerTestRequest, hostId?: string): Promise<McpServerTestResult> {
-    const outcome: EnvelopeOutcome = await this.requestMcpOperation('POST', 'servers:test', this.resolveHostId(hostId),
-      this.reqCtx(30000), (legacy: boolean): JsonMap => {
-        const payload: JsonMap = { 'name': request.name };
-        if (request.server !== undefined) {
-          const server: JsonMap = encodeMcpServerConfig(request.server.config, legacy);
-          server['name'] = request.server.name;
-          payload['server'] = server;
-        }
-        return payload;
-      });
-    return decodeMcpServerTestResult(outcome.data);
-  }
-
-  async getMcpAuthStatuses(hostId?: string): Promise<McpAuthStatusItem[]> {
-    const outcome: EnvelopeOutcome = await this.requestMcpOperation('GET', 'auth-statuses', this.resolveHostId(hostId), this.reqCtx());
-    return decodeListField(outcome.data, 'statuses', decodeMcpAuthStatusItem);
-  }
-
-  async beginMcpAuth(locator: McpServerLocator, hostId?: string): Promise<McpAuthBeginResult> {
-    const outcome: EnvelopeOutcome = await this.requestMcpOperation('POST', 'auth:begin', this.resolveHostId(hostId),
-      this.reqCtx(), (legacy: boolean): JsonMap => encodeMcpServerLocator(locator, legacy));
-    return decodeMcpAuthBeginResult(outcome.data);
-  }
-
-  async completeMcpAuth(request: McpAuthCompleteRequest, hostId?: string): Promise<void> {
-    await this.requestMcpOperation('POST', 'auth:complete', this.resolveHostId(hostId), this.reqCtx(request.timeoutMs ?? 60000),
-      (legacy: boolean): JsonMap => legacy ? { 'flowId': request.flowId, 'timeoutMs': request.timeoutMs } :
-        { 'flow_id': request.flowId, 'timeout_ms': request.timeoutMs });
-  }
-
-  async cancelMcpAuth(request: McpAuthCancelRequest, hostId?: string): Promise<void> {
-    await this.requestMcpOperation('POST', 'auth:cancel', this.resolveHostId(hostId), this.reqCtx(),
-      (legacy: boolean): JsonMap => legacy ? { 'flowId': request.flowId } : { 'flow_id': request.flowId });
-  }
-
-  async resetMcpAuth(locator: McpServerLocator, hostId?: string): Promise<void> {
-    await this.requestMcpOperation('POST', 'auth:reset', this.resolveHostId(hostId), this.reqCtx(),
-      (legacy: boolean): JsonMap => encodeMcpServerLocator(locator, legacy));
-  }
-
-  async listCapabilities(hostId?: string): Promise<BuiltinCapabilityItem[]> {
-    const url: string = this.deviceUrl('/api/v1/capabilities', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    const items: BuiltinCapabilityItem[] = decodeListField(outcome.data, 'capabilities', decodeBuiltinCapabilityItem);
-    for (let i: number = 0; i < items.length; i++) {
-      if (items[i].id === 'kimi-webbridge') {
-        this.capabilities.kimiWebBridgeState = items[i].state;
-      } else if (items[i].id === 'kimi-cu') {
-        this.capabilities.kimiCuState = items[i].state;
-      }
-    }
-    return items;
-  }
-
-  async getCapability(capabilityId: string, hostId?: string): Promise<BuiltinCapabilityItem> {
-    const url: string = this.deviceUrl(`/api/v1/capabilities/${RouteBuilder.encodePathSegment(capabilityId)}`, hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeBuiltinCapabilityItem(outcome.data);
-  }
-
-  async installCapability(
-    capabilityId: string,
-    stopRunningProcesses?: boolean,
-    hostId?: string
-  ): Promise<BuiltinCapabilityItem> {
-    const payload: JsonMap = {};
-    if (stopRunningProcesses !== undefined) {
-      payload['stop_running_processes'] = stopRunningProcesses;
-    }
-    const url: string = this.deviceUrl(
-      `/api/v1/capabilities/${RouteBuilder.encodePathSegment(capabilityId)}:install`,
-      hostId
-    );
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx(60000),
-      stringifyJson(payload)
-    );
-    return decodeBuiltinCapabilityItem(outcome.data);
-  }
-
-  async listPlugins(hostId?: string): Promise<PluginItem[]> {
-    const url: string = this.deviceUrl('/api/v1/plugins', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeListField(outcome.data, 'plugins', decodePluginItem);
-  }
-
-  async getPlugin(pluginId: string, locale?: string, hostId?: string): Promise<PluginItem> {
-    const query: QueryPair[] = (locale !== undefined && locale.length > 0)
-      ? [{ key: 'locale', value: locale }]
-      : [];
-    const url: string = this.deviceUrl(`/api/v1/plugins/${RouteBuilder.encodePathSegment(pluginId)}`, hostId, query);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodePluginItem(outcome.data);
-  }
-
-  async listPluginMarketplace(hostId?: string): Promise<MarketplacePluginEntry[]> {
-    const url: string = this.deviceUrl('/api/v1/plugins/marketplace', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('GET', url, this.reqCtx());
-    return decodeListField(outcome.data, 'plugins', decodeMarketplacePluginEntry, 'entries');
-  }
-
-  async installPlugin(request: InstallPluginRequest, hostId?: string): Promise<PluginItem> {
-    const payload: JsonMap = {};
-    if (request.marketplaceId !== undefined) {
-      payload['marketplace_id'] = request.marketplaceId;
-      if (request.expectedVersion !== undefined) {
-        payload['expected_version'] = request.expectedVersion;
-      }
-      if (request.expectedSha256 !== undefined) {
-        payload['expected_sha256'] = request.expectedSha256;
-      }
-    } else if (request.source !== undefined) {
-      payload['source'] = request.source;
-    }
-    const url: string = this.deviceUrl('/api/v1/plugins', hostId);
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope(
-      'POST',
-      url,
-      this.reqCtx(180000),
-      stringifyJson(payload)
-    );
-    return decodePluginItem(outcome.data);
-  }
-
-  async mutatePlugin(pluginId: string, action: PluginActionKind, hostId?: string): Promise<boolean> {
-    const url: string = this.deviceUrl(
-      `/api/v1/plugins/${RouteBuilder.encodePathSegment(pluginId)}:${action}`,
-      hostId
-    );
-    const outcome: EnvelopeOutcome = await this.rcpClient.requestDeviceEnvelope('POST', url, this.reqCtx());
-    return getBoolean(asJsonMap(outcome.data), 'ok', true);
   }
 
   async listSshHosts(): Promise<SshHostItem[]> {

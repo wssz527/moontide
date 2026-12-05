@@ -1,20 +1,14 @@
-import { ConnectionHealthState, ProtocolTier, RelayRegion } from './ProtocolEnvelope';
+import { ConnectionHealthState, ProtocolTier } from './ProtocolEnvelope';
 
 export type DevicePlatform = 'darwin' | 'win32' | 'linux' | 'unknown';
 
 export type DeviceOnlineStatus = 'online' | 'offline' | 'deactivated';
-
-export type ManagedAuthStatus = 'authenticated' | 'expired' | 'revoked' | 'unauthenticated';
-
-export type OAuthFlowStatus = 'pending' | 'authenticated' | 'denied' | 'expired' | 'cancelled';
 
 export type RemoteTunnelState = 'off' | 'starting' | 'on' | 'stopping';
 
 export type EngineFeatureState = 'Pending' | 'Activating' | 'Active' | 'Unloading' | 'Failed';
 
 export type BuiltinCapabilityState = 'not_installed' | 'partial' | 'ready' | 'unsupported';
-
-export type BuiltinCapabilityStepState = 'ok' | 'missing' | 'failed';
 
 export type CapabilityAvailability = 'available' | 'demo_only' | 'unsupported_remote';
 
@@ -50,46 +44,6 @@ export class RcDevice {
 export interface DeviceListResponse {
   devices: RcDevice[];
   maxDevices: number;
-}
-
-export interface ManagedProviderAuth {
-  name: string;
-  status: ManagedAuthStatus;
-}
-
-export interface ServerAuthSnapshot {
-  modelsReady: boolean;
-  providersCount: number;
-  managedProvider?: ManagedProviderAuth;
-}
-
-export interface OAuthLoginStartRequest {
-  provider?: string;
-  region?: RelayRegion;
-}
-
-export interface OAuthLoginFlow {
-  flowId: string;
-  provider: string;
-  status: OAuthFlowStatus;
-  verificationUri?: string;
-  verificationUriComplete?: string;
-  userCode?: string;
-  expiresIn?: number;
-  interval?: number;
-  expiresAt?: string;
-  resolvedAt?: string;
-  errorMessage?: string;
-}
-
-export interface OAuthLoginCancelResult {
-  cancelled: boolean;
-  status: OAuthFlowStatus;
-}
-
-export interface OAuthLogoutResult {
-  loggedOut: boolean;
-  provider: string;
 }
 
 export interface UsageWindowMetric {
@@ -227,13 +181,6 @@ export function isProtocolMajorNewer(version: string, supportedMajor: number = 1
   return parseProtocolMajorVersion(version) > supportedMajor;
 }
 
-export interface BuiltinCapabilityStep {
-  id: string;
-  state: BuiltinCapabilityStepState;
-  detail?: string;
-  optional?: boolean;
-}
-
 export interface BuiltinCapabilityInstallProgress {
   running: boolean;
   step?: string;
@@ -241,19 +188,6 @@ export interface BuiltinCapabilityInstallProgress {
   error?: string;
   note?: string;
   confirmationRequired?: 'stop-processes';
-}
-
-@ObservedV2
-export class BuiltinCapabilityItem {
-  @Trace id: string = '';
-  @Trace pluginId: string = '';
-  @Trace displayName: string = '';
-  @Trace description: string = '';
-  @Trace supported: boolean = false;
-  @Trace state: BuiltinCapabilityState = 'not_installed';
-  @Trace version: string = '';
-  @Trace steps: BuiltinCapabilityStep[] = [];
-  @Trace install: BuiltinCapabilityInstallProgress = { running: false };
 }
 
 export type RealtimeChannelState = 'connecting' | 'ready' | 'disconnected' | 'unsupported';

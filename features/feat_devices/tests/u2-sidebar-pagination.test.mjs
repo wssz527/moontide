@@ -1230,23 +1230,28 @@ test('D8 dual-shell chrome font scaling reuses scaleChromeFontSize capped at 1.1
 
   const phoneShellSrc = readFileSync(new URL('PhoneSingleShell.ets', shellsRoot), 'utf8');
   const splitShellSrc = readFileSync(new URL('SplitBenchShell.ets', shellsRoot), 'utf8');
+  const shellChromeSrc = readFileSync(new URL('ShellChrome.ets', shellsRoot), 'utf8');
   const panelSrc = readFileSync(new URL('components/DevicesSidebarPanel.ets', devicesRoot), 'utf8');
   const rowSrc = readFileSync(new URL('components/SessionRowItem.ets', devicesRoot), 'utf8');
 
-  // PhoneSingleShell top bar title & changes pill & menu use scaleChromeFontSize
+  // Shared ShellChrome session title row uses scaleChromeFontSize
+  assert.match(shellChromeSrc, /import[\s\S]*scaleChromeFontSize[\s\S]*from '@kimi\/core_design'/);
+  assert.match(shellChromeSrc, /Text\(shellSessionTitle\(options\.focus\)\)[\s\S]*?\.fontSize\(scaleChromeFontSize\(KimiTypography\.TITLE_SM, options\.prefs\.appFontScale\)\)/);
+
+  // PhoneSingleShell top bar delegates session title to ShellChrome & changes pill uses scaleChromeFontSize
   assert.match(phoneShellSrc, /import[\s\S]*scaleChromeFontSize[\s\S]*from '@kimi\/core_design'/);
   const phoneHeaderMatch = phoneShellSrc.match(/private renderSingleLayerHeader\(\): void \{[\s\S]*?\n  \}/);
   assert.ok(phoneHeaderMatch, 'PhoneSingleShell.renderSingleLayerHeader must exist');
-  assert.match(phoneHeaderMatch[0], /Text\(shellSessionTitle\(this\.focus\)\)[\s\S]*?\.fontSize\(scaleChromeFontSize\(KimiTypography\.TITLE_SM, this\.prefs\.appFontScale\)\)/);
+  assert.match(phoneHeaderMatch[0], /buildShellSessionTitleRow\(/);
   assert.match(phoneHeaderMatch[0], /Text\(this\.resolveChangesLabel\(\)\)[\s\S]*?\.fontSize\(scaleChromeFontSize\(KimiTypography\.MICRO, this\.prefs\.appFontScale\)\)/);
   assert.doesNotMatch(phoneHeaderMatch[0], /\.fontSize\(KimiTypography\.(TITLE_SM|CAPTION|MICRO)\)/);
 
-  // SplitBenchShell top command bar title & workspace/side-chat pills use scaleChromeFontSize
+  // SplitBenchShell top command bar delegates session title to ShellChrome & pills use scaleChromeFontSize
   assert.match(splitShellSrc, /import[\s\S]*scaleChromeFontSize[\s\S]*from '@kimi\/core_design'/);
   assert.match(splitShellSrc, /@Local private prefs: AppPreferencesStore = getAppPreferencesStore\(\);/);
   const splitBarMatch = splitShellSrc.match(/private renderTopCommandBar\(\): void \{[\s\S]*?\n  \}/);
   assert.ok(splitBarMatch, 'SplitBenchShell.renderTopCommandBar must exist');
-  assert.match(splitBarMatch[0], /Text\(shellSessionTitle\(this\.focus\)\)[\s\S]*?\.fontSize\(scaleChromeFontSize\(KimiTypography\.TITLE_SM, this\.prefs\.appFontScale\)\)/);
+  assert.match(splitBarMatch[0], /buildShellSessionTitleRow\(/);
   assert.match(splitBarMatch[0], /Text\(this\.workspaceToggleLabel\(\)\)[\s\S]*?\.fontSize\(scaleChromeFontSize\(KimiTypography\.CAPTION, this\.prefs\.appFontScale\)\)/);
   assert.match(splitBarMatch[0], /Text\('侧边提问'\)[\s\S]*?\.fontSize\(scaleChromeFontSize\(KimiTypography\.CAPTION, this\.prefs\.appFontScale\)\)/);
   assert.doesNotMatch(splitBarMatch[0], /\.fontSize\(KimiTypography\.(TITLE_SM|CAPTION|MICRO)\)/);
@@ -1266,3 +1271,27 @@ test('D8 dual-shell chrome font scaling reuses scaleChromeFontSize capped at 1.1
 });
 
 hooks.deregister();
+
+test('complete realtime session omission clears pending badges across direct and late sidebar updates', () => {
+  const id = 's-full-clear';
+  const olderTime = '2026-11-30T10:00:00Z';
+  const now = '2026-11-30T10:03:00Z';
+  const frame = decodeWsServerFrame(JSON.stringify({
+    type: 'session', change: 'updated', event_created_at: now,
+    session: { id, workspace_id: 'ws', cwd: '/workspace', title: 'Session', created_at: olderTime,
+      updated_at: now, activity: 'turn' }
+  }));
+  assert.equal(frame.session.pendingInteractionReported, true);
+  const options = { updateKind: frame.updateKind, eventCreatedAt: frame.eventCreatedAt, sourceHostId: '' };
+  for (const pendingInteraction of ['approval', 'question']) {
+    const existing = makeSession({ id, title: 'Session', activity: 'turn', pendingInteraction, updatedAt: olderTime });
+    const tracker = new SidebarRealtimeTracker();
+    tracker.recordActivityPatch(id, '', olderTime, 'turn', pendingInteraction);
+    const restStartedAt = tracker.getSeq();
+    tracker.recordSessionEvent(frame.change, frame.session, options);
+    assert.equal(tracker.reconcileActive([existing], restStartedAt)[0].pendingInteraction, 'none');
+    const updated = applyRealtimeSessionChange([existing], [], frame.change, frame.session, false, options);
+    assert.equal(updated.active[0].pendingInteraction, 'none');
+    assert.equal(updated.active[0].activity, 'turn');
+  }
+});

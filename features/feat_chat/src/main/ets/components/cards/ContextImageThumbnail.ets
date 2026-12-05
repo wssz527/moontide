@@ -190,45 +190,17 @@ class ContextImageRowSlice {
   }
 }
 
-@ComponentV2
-export struct ContextImageThumbnail {
-  @Param item: ChatContextImageItem = new ChatContextImageItem('', '', 'workspace_file', '');
-  @Param isDark: boolean = false;
-  @Param tileHeight: number = 160;
-  @Param compact: boolean = false;
-  @Param onPreview?: (item: ChatContextImageItem) => void = undefined;
-  @Param onQuote?: (item: ChatContextImageItem) => void = undefined;
-
-  @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
-  @Local private pixelMap?: image.PixelMap = undefined;
-  @Local private loading: boolean = false;
-  @Local private externalFailed: boolean = false;
+@ObservedV2
+export class ContextImageLoader {
+  @Trace pixelMap?: image.PixelMap = undefined;
+  @Trace loading: boolean = false;
+  @Trace externalFailed: boolean = false;
 
   private cacheEntry?: CachedPixelMapEntry = undefined;
   private loadSeq: number = 0;
   private disposed: boolean = false;
 
-  aboutToAppear(): void {
-    this.disposed = false;
-    void this.loadThumbnail();
-  }
-
-  aboutToDisappear(): void {
-    this.disposed = true;
-    this.loadSeq += 1;
-    this.releaseLoadedEntry();
-  }
-
-  @Monitor('item')
-  onItemChanged(): void {
-    void this.loadThumbnail();
-  }
-
-  private palette(): KimiColorPalette {
-    return getKimiPalette(this.isDark);
-  }
-
-  private releaseLoadedEntry(): void {
+  release(): void {
     if (this.cacheEntry !== undefined) {
       releaseContextImagePixelMap(this.cacheEntry);
       this.cacheEntry = undefined;
@@ -236,22 +208,29 @@ export struct ContextImageThumbnail {
     this.pixelMap = undefined;
   }
 
-  private async loadThumbnail(): Promise<void> {
+  dispose(): void {
+    this.disposed = true;
+    this.loadSeq += 1;
+    this.release();
+  }
+
+  async load(item: ChatContextImageItem): Promise<void> {
+    this.disposed = false;
     const seq: number = ++this.loadSeq;
     this.externalFailed = false;
-    this.releaseLoadedEntry();
+    this.release();
 
-    if (this.item.sourceKind === 'external_url') {
+    if (item.sourceKind === 'external_url') {
       this.loading = false;
       return;
     }
 
     const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(
-      this.item.sessionId, this.item.hostId
+      item.sessionId, item.hostId
     );
     this.loading = true;
     try {
-      const entry: CachedPixelMapEntry | undefined = await acquireContextImagePixelMap(this.item, snapshot);
+      const entry: CachedPixelMapEntry | undefined = await acquireContextImagePixelMap(item, snapshot);
       if (this.disposed || seq !== this.loadSeq) {
         releaseContextImagePixelMap(entry);
         return;
@@ -268,20 +247,54 @@ export struct ContextImageThumbnail {
       }
     }
   }
+}
+
+export function contextImageDisplayTitle(item: ChatContextImageItem): string {
+  if (item.title.length > 0) {
+    return item.title;
+  }
+  if (item.filePath.length > 0) {
+    return item.filePath;
+  }
+  return item.src.length > 0 ? item.src : '图片';
+}
+
+@ComponentV2
+export struct ContextImageThumbnail {
+  @Param item: ChatContextImageItem = new ChatContextImageItem('', '', 'workspace_file', '');
+  @Param isDark: boolean = false;
+  @Param tileHeight: number = 160;
+  @Param compact: boolean = false;
+  @Param onPreview?: (item: ChatContextImageItem) => void = undefined;
+  @Param onQuote?: (item: ChatContextImageItem) => void = undefined;
+
+  @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
+  private readonly loader: ContextImageLoader = new ContextImageLoader();
+
+  aboutToAppear(): void {
+    void this.loader.load(this.item);
+  }
+
+  aboutToDisappear(): void {
+    this.loader.dispose();
+  }
+
+  @Monitor('item')
+  onItemChanged(): void {
+    void this.loader.load(this.item);
+  }
+
+  private palette(): KimiColorPalette {
+    return getKimiPalette(this.isDark);
+  }
 
   private hasRenderedBitmap(): boolean {
-    return (this.item.sourceKind === 'external_url' && this.item.src.length > 0 && !this.externalFailed) ||
-      this.pixelMap !== undefined;
+    return (this.item.sourceKind === 'external_url' && this.item.src.length > 0 && !this.loader.externalFailed) ||
+      this.loader.pixelMap !== undefined;
   }
 
   private displayTitle(): string {
-    if (this.item.title.length > 0) {
-      return this.item.title;
-    }
-    if (this.item.filePath.length > 0) {
-      return this.item.filePath;
-    }
-    return this.item.src.length > 0 ? this.item.src : '图片';
+    return contextImageDisplayTitle(this.item);
   }
 
   @Builder
@@ -334,20 +347,20 @@ export struct ContextImageThumbnail {
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
-      if (this.item.sourceKind === 'external_url' && this.item.src.length > 0 && !this.externalFailed) {
+      if (this.item.sourceKind === 'external_url' && this.item.src.length > 0 && !this.loader.externalFailed) {
         Image(this.item.src)
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Cover)
           .onError(() => {
-            this.externalFailed = true;
+            this.loader.externalFailed = true;
           })
-      } else if (this.pixelMap !== undefined) {
-        Image(this.pixelMap)
+      } else if (this.loader.pixelMap !== undefined) {
+        Image(this.loader.pixelMap)
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Cover)
-      } else if (this.loading) {
+      } else if (this.loader.loading) {
         Column() {
           LoadingProgress()
             .width(18)

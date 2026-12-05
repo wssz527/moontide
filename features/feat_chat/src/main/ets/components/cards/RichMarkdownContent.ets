@@ -29,6 +29,7 @@ import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage'
 import { ChatContextImageItem, buildMarkdownContextImage } from '../../models/ChatContextImages';
 import {
   ChatInlineRun,
+  ChatMarkdownDocument,
   ChatTableCell,
   ChatTableColumnAlign,
   ChatTableRow,
@@ -38,7 +39,7 @@ import {
   codeColumnCount,
   effectiveTableColumnWidth,
   headingFontSize,
-  splitChatText
+  parseChatMarkdownIncremental
 } from '../../models/ChatTextSegments';
 import { shouldWrapCodeFenceLanguage } from '../../models/ChatSlashSkillModels';
 import { ContextImageGrid } from './ContextImageThumbnail';
@@ -102,16 +103,68 @@ class RichParagraphSpanEntry {
   }
 }
 
+@ObservedV2
 class RichRenderBlock {
   readonly key: string;
-  readonly segment?: ChatTextSegment;
-  readonly images: ChatContextImageItem[];
+  @Trace segment?: ChatTextSegment;
+  @Trace lines: ChatTextLine[] = [];
+  @Trace fallbackGroups: RichFallbackTextGroup[] = [];
+  @Trace images: ChatContextImageItem[] = [];
+  @Trace contentRevision: number = 0;
 
-  constructor(key: string, segment?: ChatTextSegment, images: ChatContextImageItem[] = []) {
+  constructor(
+    key: string,
+    segment?: ChatTextSegment,
+    images: ChatContextImageItem[] = [],
+    lines: ChatTextLine[] = [],
+    fallbackGroups: RichFallbackTextGroup[] = []
+  ) {
     this.key = key;
     this.segment = segment;
     this.images = images;
+    this.lines = lines;
+    this.fallbackGroups = fallbackGroups;
   }
+}
+
+function buildFallbackGroupsFromLines(lines: ChatTextLine[]): RichFallbackTextGroup[] {
+  const groups: RichFallbackTextGroup[] = [];
+  let paragraphBatch: ChatTextLine[] = [];
+
+  const flushParagraph = (): void => {
+    if (paragraphBatch.length === 0) {
+      return;
+    }
+    if (paragraphBatch.length === 1) {
+      const single: ChatTextLine = paragraphBatch[0];
+      groups.push(new RichFallbackTextGroup(
+        `${single.key}-${single.headingLevel}-${single.quoteDepth}`,
+        single
+      ));
+    } else {
+      groups.push(new RichFallbackTextGroup(
+        `${paragraphBatch[0].key}-pg-${paragraphBatch.length}`,
+        undefined,
+        paragraphBatch
+      ));
+    }
+    paragraphBatch = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line: ChatTextLine = lines[i];
+    if (isMergeableParagraphLine(line)) {
+      paragraphBatch.push(line);
+      continue;
+    }
+    flushParagraph();
+    groups.push(new RichFallbackTextGroup(
+      `${line.key}-${line.headingLevel}-${line.quoteDepth}`,
+      line
+    ));
+  }
+  flushParagraph();
+  return groups;
 }
 
 @ComponentV2
@@ -1042,6 +1095,14 @@ export struct RichMarkdownContent {
     createSelectionContainerController();
   private feedbackTimer: number = -1;
   private disposed: boolean = false;
+  private parsedDoc?: ChatMarkdownDocument;
+  private cachedBlocks: RichRenderBlock[] = [];
+  private cachedText: string = '';
+  private cachedPrefix: string = '';
+  private cachedSession: string = '';
+  private cachedHost: string = '';
+  private cachedRenderImages: boolean = false;
+  private cachedInitialized: boolean = false;
 
   aboutToDisappear(): void {
     this.disposed = true;
@@ -1172,15 +1233,6 @@ export struct RichMarkdownContent {
     this.emitNotice(linkFailureHint(outcome));
   }
 
-  private segments(): ChatTextSegment[] {
-    return splitChatText(this.text);
-  }
-
-  private linesOf(segment: ChatTextSegment): ChatTextLine[] {
-    const prefix: string = this.contentKey.length > 0 ? `${this.contentKey}-${segment.key}` : segment.key;
-    return buildChatTextLines(segment.content, prefix);
-  }
-
   private codeBlockWidth(content: string): number {
     const columns: number = codeColumnCount(content);
     const natural: number = Math.round(columns * CODE_CHAR_WIDTH_VP) + 24;
@@ -1213,23 +1265,82 @@ export struct RichMarkdownContent {
   }
 
   private renderBlocksData(): RichRenderBlock[] {
-    const segs: ChatTextSegment[] = this.segments();
-    const blocks: RichRenderBlock[] = [];
     const prefix: string = this.contentKey.length > 0 ? this.contentKey : 'rich';
     const session: string = this.resolvedSessionId();
     const host: string = this.resolvedHostId();
+    if (this.cachedInitialized &&
+      this.cachedText === this.text &&
+      this.cachedPrefix === prefix &&
+      this.cachedSession === session &&
+      this.cachedHost === host &&
+      this.cachedRenderImages === this.renderImages) {
+      return this.cachedBlocks;
+    }
+
+    const scopeMatches: boolean = this.cachedInitialized &&
+      this.cachedPrefix === prefix &&
+      this.cachedSession === session &&
+      this.cachedHost === host &&
+      this.cachedRenderImages === this.renderImages;
+
+    const doc: ChatMarkdownDocument = parseChatMarkdownIncremental(
+      this.text,
+      prefix,
+      scopeMatches ? this.parsedDoc : undefined
+    );
+    this.parsedDoc = doc;
+    this.cachedText = this.text;
+    this.cachedPrefix = prefix;
+    this.cachedSession = session;
+    this.cachedHost = host;
+    this.cachedRenderImages = this.renderImages;
+    this.cachedInitialized = true;
+
+    const segs: ChatTextSegment[] = doc.segments;
+    const prevBlocks: RichRenderBlock[] = scopeMatches ? this.cachedBlocks : [];
+    const nextBlocks: RichRenderBlock[] = [];
+    let structureChanged: boolean = !scopeMatches;
     let imageBatch: ChatContextImageItem[] = [];
     let batchKeys: string[] = [];
+
+    const pushOrUpdateBlock = (
+      key: string,
+      segment?: ChatTextSegment,
+      images: ChatContextImageItem[] = [],
+      lines: ChatTextLine[] = []
+    ): void => {
+      const idx: number = nextBlocks.length;
+      const existing: RichRenderBlock | undefined = idx < prevBlocks.length ? prevBlocks[idx] : undefined;
+      if (existing !== undefined && existing.key === key) {
+        if (images.length > 0) {
+          if (existing.images.length !== images.length) {
+            existing.images = images;
+            existing.contentRevision += 1;
+          }
+        } else if (segment !== undefined) {
+          const prevSeg: ChatTextSegment | undefined = existing.segment;
+          if (prevSeg === undefined || prevSeg.kind !== segment.kind || prevSeg.content !== segment.content ||
+            prevSeg.language !== segment.language) {
+            existing.segment = segment;
+            existing.lines = lines;
+            existing.fallbackGroups = segment.kind === 'text' ? buildFallbackGroupsFromLines(lines) : [];
+            existing.contentRevision += 1;
+          }
+        }
+        nextBlocks.push(existing);
+        return;
+      }
+      structureChanged = true;
+      const fallbackGroups: RichFallbackTextGroup[] =
+        segment !== undefined && segment.kind === 'text' ? buildFallbackGroupsFromLines(lines) : [];
+      nextBlocks.push(new RichRenderBlock(key, segment, images, lines, fallbackGroups));
+    };
 
     const flushImages = (): void => {
       if (imageBatch.length === 0) {
         return;
       }
-      blocks.push(new RichRenderBlock(
-        `${prefix}-imgs-${batchKeys.join('|')}`,
-        undefined,
-        imageBatch
-      ));
+      pushOrUpdateBlock(`${prefix}-imgs-${batchKeys.join('|')}`, undefined, imageBatch);
       imageBatch = [];
       batchKeys = [];
     };
@@ -1253,13 +1364,14 @@ export struct RichMarkdownContent {
         continue;
       }
       flushImages();
-      blocks.push(new RichRenderBlock(
-        `${prefix}-${seg.key}-${seg.content.length}`,
-        seg
-      ));
+      pushOrUpdateBlock(`${prefix}-${seg.key}`, seg, [], doc.segmentLines[i]);
     }
     flushImages();
-    return blocks;
+
+    if (structureChanged || nextBlocks.length !== prevBlocks.length) {
+      this.cachedBlocks = nextBlocks;
+    }
+    return this.cachedBlocks;
   }
 
   private containerEditMenu(controller: SelectionContainerController): SelectionContainerEditMenuOptions {
@@ -1273,81 +1385,72 @@ export struct RichMarkdownContent {
     );
   }
 
-  private fallbackGroupsOf(segment: ChatTextSegment): RichFallbackTextGroup[] {
-    const lines: ChatTextLine[] = this.linesOf(segment);
-    const groups: RichFallbackTextGroup[] = [];
-    let paragraphBatch: ChatTextLine[] = [];
-
-    const flushParagraph = (): void => {
-      if (paragraphBatch.length === 0) {
-        return;
-      }
-      if (paragraphBatch.length === 1) {
-        const single: ChatTextLine = paragraphBatch[0];
-        groups.push(new RichFallbackTextGroup(
-          `${single.key}-${single.headingLevel}-${single.quoteDepth}-${single.renderedText.length}`,
-          single
-        ));
-      } else {
-        let totalLen: number = 0;
-        for (let i = 0; i < paragraphBatch.length; i++) {
-          totalLen += paragraphBatch[i].renderedText.length;
-        }
-        groups.push(new RichFallbackTextGroup(
-          `${paragraphBatch[0].key}-pg-${paragraphBatch.length}-${totalLen}`,
-          undefined,
-          paragraphBatch
-        ));
-      }
-      paragraphBatch = [];
-    };
-
-    for (let i = 0; i < lines.length; i++) {
-      const line: ChatTextLine = lines[i];
-      if (isMergeableParagraphLine(line)) {
-        paragraphBatch.push(line);
-        continue;
-      }
-      flushParagraph();
-      groups.push(new RichFallbackTextGroup(
-        `${line.key}-${line.headingLevel}-${line.quoteDepth}-${line.renderedText.length}`,
-        line
-      ));
-    }
-    flushParagraph();
-    return groups;
-  }
-
   @Builder
-  private renderTextSegment(segment: ChatTextSegment, mode: RichSelectionMode): void {
+  private renderTextSegment(block: RichRenderBlock, mode: RichSelectionMode): void {
     if (mode === 'fallback') {
       Column({ space: 2 }) {
-        ForEach(this.fallbackGroupsOf(segment), (group: RichFallbackTextGroup) => {
-          if (group.paragraphLines.length > 0) {
-            RichFallbackParagraphView({
-              lines: group.paragraphLines,
-              isDark: this.isDark,
-              focus: this.focus,
-              sessionId: this.resolvedSessionId(),
-              bodyFontSize: this.scaledBodyFontSize(),
-              bodyLineHeight: this.scaledBodyLineHeight(),
-              mutedTone: this.mutedTone,
-              sourceLabel: this.sourceLabel,
-              onOpenLink: (link: string) => {
-                void this.openLink(link);
-              },
-              onSelectionAction: (kind: SelectionActionKind) => {
-                this.handleSelectionCompleted(kind);
+        Repeat<RichFallbackTextGroup>(block.fallbackGroups)
+          .each((groupItem: RepeatItem<RichFallbackTextGroup>) => {
+            if (groupItem.item.paragraphLines.length > 0) {
+              RichFallbackParagraphView({
+                lines: groupItem.item.paragraphLines,
+                isDark: this.isDark,
+                focus: this.focus,
+                sessionId: this.resolvedSessionId(),
+                bodyFontSize: this.scaledBodyFontSize(),
+                bodyLineHeight: this.scaledBodyLineHeight(),
+                mutedTone: this.mutedTone,
+                sourceLabel: this.sourceLabel,
+                onOpenLink: (link: string) => {
+                  void this.openLink(link);
+                },
+                onSelectionAction: (kind: SelectionActionKind) => {
+                  this.handleSelectionCompleted(kind);
+                }
+              })
+            } else if (groupItem.item.line !== undefined) {
+              if (groupItem.item.line.isBlockGap) {
+                Row()
+                  .height(this.compactHeadings ? 4 : 6)
+                  .width('100%')
+              } else {
+                RichInlineLineView({
+                  line: groupItem.item.line,
+                  isDark: this.isDark,
+                  focus: this.focus,
+                  sessionId: this.resolvedSessionId(),
+                  bodyFontSize: this.scaledBodyFontSize(),
+                  bodyLineHeight: this.scaledBodyLineHeight(),
+                  fontScale: this.prefs.appFontScale,
+                  compactHeadings: this.compactHeadings,
+                  mutedTone: this.mutedTone,
+                  selectionMode: mode,
+                  sourceLabel: this.sourceLabel,
+                  onOpenLink: (link: string) => {
+                    void this.openLink(link);
+                  },
+                  onSelectionAction: (kind: SelectionActionKind) => {
+                    this.handleSelectionCompleted(kind);
+                  }
+                })
               }
-            })
-          } else if (group.line !== undefined) {
-            if (group.line.isBlockGap) {
+            }
+          })
+          .key((group: RichFallbackTextGroup) => group.key)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    } else {
+      Column({ space: 2 }) {
+        Repeat<ChatTextLine>(block.lines)
+          .each((lineItem: RepeatItem<ChatTextLine>) => {
+            if (lineItem.item.isBlockGap) {
               Row()
                 .height(this.compactHeadings ? 4 : 6)
                 .width('100%')
             } else {
               RichInlineLineView({
-                line: group.line,
+                line: lineItem.item,
                 isDark: this.isDark,
                 focus: this.focus,
                 sessionId: this.resolvedSessionId(),
@@ -1366,40 +1469,8 @@ export struct RichMarkdownContent {
                 }
               })
             }
-          }
-        }, (group: RichFallbackTextGroup) => group.key)
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-    } else {
-      Column({ space: 2 }) {
-        ForEach(this.linesOf(segment), (line: ChatTextLine) => {
-          if (line.isBlockGap) {
-            Row()
-              .height(this.compactHeadings ? 4 : 6)
-              .width('100%')
-          } else {
-            RichInlineLineView({
-              line: line,
-              isDark: this.isDark,
-              focus: this.focus,
-              sessionId: this.resolvedSessionId(),
-              bodyFontSize: this.scaledBodyFontSize(),
-              bodyLineHeight: this.scaledBodyLineHeight(),
-              fontScale: this.prefs.appFontScale,
-              compactHeadings: this.compactHeadings,
-              mutedTone: this.mutedTone,
-              selectionMode: mode,
-              sourceLabel: this.sourceLabel,
-              onOpenLink: (link: string) => {
-                void this.openLink(link);
-              },
-              onSelectionAction: (kind: SelectionActionKind) => {
-                this.handleSelectionCompleted(kind);
-              }
-            })
-          }
-        }, (line: ChatTextLine) => `${line.key}-${line.headingLevel}-${line.quoteDepth}-${line.renderedText.length}`)
+          })
+          .key((line: ChatTextLine) => `${line.key}-${line.headingLevel}-${line.quoteDepth}`)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -1680,28 +1751,30 @@ export struct RichMarkdownContent {
   @Builder
   private renderBlocksColumn(mode: RichSelectionMode): void {
     Column({ space: this.blockSpacing }) {
-      ForEach(this.renderBlocksData(), (block: RichRenderBlock) => {
-        if (block.images.length > 0) {
-          ContextImageGrid({
-            images: block.images,
-            isDark: this.isDark,
-            onPreview: (img: ChatContextImageItem, fallback?: ChatContextImageItem[]) => {
-              this.onPreviewImage?.(img, this.galleryImages.length > 0 ? this.galleryImages : fallback);
-            },
-            onQuote: this.onQuoteImage
-          })
-        } else if (block.segment !== undefined) {
-          if (block.segment.kind === 'code') {
-            this.renderCodeBlock(block.segment, mode)
-          } else if (block.segment.kind === 'table') {
-            this.renderTableBlock(block.segment, mode)
-          } else if (block.segment.kind === 'math') {
-            this.renderMathBlock(block.segment, mode)
-          } else {
-            this.renderTextSegment(block.segment, mode)
+      Repeat<RichRenderBlock>(this.renderBlocksData())
+        .each((blockItem: RepeatItem<RichRenderBlock>) => {
+          if (blockItem.item.images.length > 0) {
+            ContextImageGrid({
+              images: blockItem.item.images,
+              isDark: this.isDark,
+              onPreview: (img: ChatContextImageItem, fallback?: ChatContextImageItem[]) => {
+                this.onPreviewImage?.(img, this.galleryImages.length > 0 ? this.galleryImages : fallback);
+              },
+              onQuote: this.onQuoteImage
+            })
+          } else if (blockItem.item.segment !== undefined) {
+            if (blockItem.item.segment.kind === 'code') {
+              this.renderCodeBlock(blockItem.item.segment, mode)
+            } else if (blockItem.item.segment.kind === 'table') {
+              this.renderTableBlock(blockItem.item.segment, mode)
+            } else if (blockItem.item.segment.kind === 'math') {
+              this.renderMathBlock(blockItem.item.segment, mode)
+            } else {
+              this.renderTextSegment(blockItem.item, mode)
+            }
           }
-        }
-      }, (block: RichRenderBlock) => block.key)
+        })
+        .key((block: RichRenderBlock) => block.key)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

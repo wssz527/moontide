@@ -621,3 +621,101 @@ export struct SettingsSheetScaffold {
     .height('100%')
   }
 }
+
+@ComponentV2
+export struct SettingsScrollPage {
+  @Param isDark: boolean = false;
+  @Param bottomReserveVp: number = 24;
+  @Param scrollBarState: BarState = BarState.Off;
+  @Param scroller?: Scroller = undefined;
+  @BuilderParam content: () => void;
+
+  @Computed
+  get palette(): KimiColorPalette {
+    return getKimiPalette(this.isDark);
+  }
+
+  build() {
+    Scroll(this.scroller) {
+      Column({ space: KimiSpacing.MD }) {
+        this.content()
+      }
+      .width('100%')
+      .padding({
+        left: KimiSpacing.MD,
+        right: KimiSpacing.MD,
+        top: KimiSpacing.SM,
+        bottom: this.bottomReserveVp
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.canvasBg)
+    .scrollBar(this.scrollBarState)
+    .edgeEffect(EdgeEffect.Spring)
+    .align(Alignment.Top)
+  }
+}
+
+@ComponentV2
+export struct SettingsBottomActionBar {
+  @Param secondaryLabel: string = '';
+  @Param primaryLabel: string = '';
+  @Param secondaryEnabled: boolean = true;
+  @Param primaryEnabled: boolean = true;
+  @Param isDark: boolean = false;
+  @Param bottomReserveVp: number = 24;
+  @Param onSecondary?: () => void = undefined;
+  @Param onPrimary?: () => void = undefined;
+
+  @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
+
+  @Computed
+  get palette(): KimiColorPalette {
+    return getKimiPalette(this.isDark);
+  }
+
+  build() {
+    Row({ space: KimiSpacing.XS }) {
+      Button(this.secondaryLabel)
+        .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.textPrimary)
+        .backgroundColor(this.palette.surfaceSubtle)
+        .borderRadius(KimiRadius.PILL)
+        .border({ width: 1, color: this.palette.borderHairline })
+        .height(42)
+        .layoutWeight(1)
+        .enabled(this.secondaryEnabled)
+        .onClick(() => {
+          if (this.onSecondary !== undefined) {
+            this.onSecondary();
+          }
+        })
+
+      Button(this.primaryLabel)
+        .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.primaryOnBrand)
+        .backgroundColor(this.palette.primaryBrand)
+        .borderRadius(KimiRadius.PILL)
+        .height(42)
+        .layoutWeight(1)
+        .enabled(this.primaryEnabled)
+        .onClick(() => {
+          if (this.onPrimary !== undefined) {
+            this.onPrimary();
+          }
+        })
+    }
+    .width('100%')
+    .padding({
+      left: KimiSpacing.MD,
+      right: KimiSpacing.MD,
+      top: KimiSpacing.SM,
+      bottom: Math.max(KimiSpacing.MD, this.bottomReserveVp)
+    })
+    .backgroundColor(this.palette.canvasBg)
+    .border({ width: { top: 0.5 }, color: this.palette.borderHairline })
+  }
+}

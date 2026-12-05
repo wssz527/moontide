@@ -7,6 +7,7 @@ import {
   KimiRadius,
   KimiTypography,
   MotionCurves,
+  scaleChromeFontSize,
   scaleFontSize,
   scaleLineHeight
 } from '@kimi/core_design';
@@ -117,8 +118,16 @@ export struct UserMessageCard {
     return this.row.placement === 'steer' ? '插队消息' : '';
   }
 
+  private hasBubbleBody(): boolean {
+    return this.promptText().length > 0 || this.hasSupplementalContent();
+  }
+
+  private isGoalMarker(): boolean {
+    return this.row.originKind === 'goal' && !this.hasBubbleBody();
+  }
+
   private canUndoTurn(): boolean {
-    return this.row.turnCompleted && this.onUndo !== undefined && this.row.turnId.length > 0;
+    return !this.isGoalMarker() && this.row.turnCompleted && this.onUndo !== undefined && this.row.turnId.length > 0;
   }
 
   private canForkTurn(): boolean {
@@ -385,11 +394,6 @@ export struct UserMessageCard {
         .copyOption(CopyOptions.LocalDevice)
         .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
         .editMenuOptions(this.promptEditMenu())
-    } else if (!this.hasSupplementalContent()) {
-      Text('')
-        .fontSize(scaleFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
-        .lineHeight(scaleLineHeight(23, this.prefs.appFontScale))
-        .fontColor(this.palette().userBubbleText)
     }
 
     if (this.row.contextImages.length > 0) {
@@ -468,43 +472,76 @@ export struct UserMessageCard {
   }
 
   build() {
-    Row() {
-      Column({ space: 3 }) {
-        if (this.row.originLabel.length > 0) {
-          Text(this.row.originLabel)
-            .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale, 14))
+    if (this.isGoalMarker()) {
+      Row() {
+        Blank()
+        Row({ space: 6 }) {
+          Row()
+            .width(5)
+            .height(5)
+            .borderRadius(3)
+            .backgroundColor(this.palette().accentBlue)
+          Text(this.row.originLabel.length > 0 ? this.row.originLabel : 'Goal 目标续跑')
+            .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .fontColor(this.palette().textTertiary)
-            .width('100%')
-            .textAlign(TextAlign.End)
-            .margin({ bottom: 3 })
         }
-
-        Column({ space: 6 }) {
-          this.renderBubbleContent()
-        }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ maxWidth: '100%' })
-        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-        .borderRadius({
-          topLeft: KimiRadius.LG,
-          topRight: KimiRadius.LG,
-          bottomLeft: KimiRadius.LG,
-          bottomRight: 6
-        })
-        .backgroundColor(this.palette().userBubbleBg)
-
-        this.renderFooter()
+        .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+        .borderRadius(KimiRadius.PILL)
+        .backgroundColor(this.palette().surfaceSubtle)
+        Blank()
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.End)
+      .width('100%')
+      .padding({ top: 4, bottom: 4 })
+    } else {
+      Row() {
+        Column({ space: 3 }) {
+          if (this.row.originLabel.length > 0) {
+            if (this.hasBubbleBody()) {
+              Text(this.row.originLabel)
+                .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale, 14))
+                .fontColor(this.palette().textTertiary)
+                .width('100%')
+                .textAlign(TextAlign.End)
+                .margin({ bottom: 3 })
+            } else {
+              Text(this.row.originLabel)
+                .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
+                .fontColor(this.palette().textSecondary)
+                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                .borderRadius(KimiRadius.PILL)
+                .backgroundColor(this.palette().surfaceSubtle)
+            }
+          }
 
-      Column()
-        .width(4)
-        .height(1)
+          if (this.hasBubbleBody()) {
+            Column({ space: 6 }) {
+              this.renderBubbleContent()
+            }
+            .alignItems(HorizontalAlign.Start)
+            .constraintSize({ maxWidth: '100%' })
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius({
+              topLeft: KimiRadius.LG,
+              topRight: KimiRadius.LG,
+              bottomLeft: KimiRadius.LG,
+              bottomRight: 6
+            })
+            .backgroundColor(this.palette().userBubbleBg)
+          }
+
+          this.renderFooter()
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.End)
+
+        Column()
+          .width(4)
+          .height(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+      .justifyContent(FlexAlign.End)
+      .padding({ left: 48, right: 16 })
     }
-    .width('100%')
-    .alignItems(VerticalAlign.Top)
-    .justifyContent(FlexAlign.End)
-    .padding({ left: 48, right: 16 })
   }
 }

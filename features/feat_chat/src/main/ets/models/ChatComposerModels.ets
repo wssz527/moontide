@@ -1,4 +1,5 @@
 import {
+  InjectedChatPrompt,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
   ModelSwitchConfirmRule,
@@ -9,12 +10,23 @@ import {
   RealtimeChannelReadiness,
   ThinkingEffort,
   ThinkingSpec,
+  composerAttachmentId,
+  describeChannelReadiness,
+  extractComposerDisplayText,
+  matchesSourceHost,
+  normalizeChatMarkdownTarget,
   parseQuoteRefs,
+  permissionModeLabel,
   quoteChipLabel,
   resolveThinkingSpec,
   sanitizeComposerProtocolText,
-  stripQuoteMarkers
+  scanChatMarkdownLinks,
+  stripQuoteMarkers,
+  thinkingEffortLabel,
+  unwrapInjectedChatPrompt
 } from '@kimi/core_network';
+
+export { permissionModeLabel, thinkingEffortLabel };
 
 export type ComposerChipKind = 'file' | 'upload' | 'skill' | 'session';
 
@@ -53,24 +65,11 @@ const FALLBACK_THINKING_SPEC: ThinkingSpec = {
 };
 
 export function matchesChatSourceHost(sourceHostId: string | undefined, expectedHostId: string): boolean {
-  return sourceHostId === undefined || sourceHostId === expectedHostId;
+  return matchesSourceHost(sourceHostId, expectedHostId);
 }
 
 export function describeChatChannelReadiness(readiness: RealtimeChannelReadiness): string {
-  if (readiness.canWrite) {
-    return '';
-  }
-  const reason: string = readiness.reason !== undefined ? readiness.reason.trim() : '';
-  if (reason.length > 0 && !/^[A-Z0-9_.:/\-\s]+$/.test(reason)) {
-    return reason;
-  }
-  if (readiness.state === 'connecting') {
-    return '当前主机实时通道正在连接，请稍候再操作';
-  }
-  if (readiness.state === 'unsupported') {
-    return '当前电脑版本暂不支持此实时操作';
-  }
-  return '当前主机实时通道未就绪，恢复连接后可继续操作';
+  return describeChannelReadiness(readiness);
 }
 
 export interface PermissionModeOption {
@@ -85,24 +84,6 @@ export const PERMISSION_MODE_OPTIONS: PermissionModeOption[] = [
   { mode: 'yolo', label: '必要时询问', hint: '自动完成常规修改和命令；高危操作、提问和计划仍会问你' },
   { mode: 'auto', label: '完全自动', hint: '所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅' }
 ];
-
-export function permissionModeLabel(mode: PermissionMode): string {
-  for (let i = 0; i < PERMISSION_MODE_OPTIONS.length; i++) {
-    if (PERMISSION_MODE_OPTIONS[i].mode === mode) {
-      return PERMISSION_MODE_OPTIONS[i].label;
-    }
-  }
-  return mode;
-}
-
-export function thinkingEffortLabel(key: string): string {
-  for (let i = 0; i < THINKING_EFFORT_OPTIONS.length; i++) {
-    if (THINKING_EFFORT_OPTIONS[i].key === key) {
-      return THINKING_EFFORT_OPTIONS[i].label;
-    }
-  }
-  return key.length > 0 ? key : '默认';
-}
 
 export function formatModelThinkingSummary(modelLabel: string, thinking: string, spec?: ThinkingSpec): string {
   const resolved: string = thinking.length > 0 ? thinking : (spec !== undefined ? spec.defaultEffort : '');
@@ -386,23 +367,77 @@ export function promptTextOf(parts: PromptContentPart[]): string {
   return chunks.join('\n').trim();
 }
 
-export function promptContentPreview(content: PromptContentPart[], quoteRefs: QuoteRef[] = []): string {
+function promptTextPartsRaw(content: PromptContentPart[]): string {
   const chunks: string[] = [];
   for (const part of content) {
     if (part.type === 'text') {
       chunks.push(part.text);
     }
   }
-  const raw: string = chunks.join('\n');
-  const cleaned: string = sanitizeComposerProtocolText(stripQuoteMarkers(raw));
+  return chunks.join('\n');
+}
+
+function hasPromptAttachments(content: PromptContentPart[]): boolean {
+  for (const part of content) {
+    if (part.type === 'file' || part.type === 'image' || part.type === 'video') {
+      return true;
+    }
+    if (part.type === 'text' && part.text.indexOf('](') >= 0) {
+      for (const link of scanChatMarkdownLinks(part.text)) {
+        if (composerAttachmentId(normalizeChatMarkdownTarget(link.target)).length > 0) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function promptMetadataPreview(metadataRawJson?: string): string {
+  if (metadataRawJson === undefined || metadataRawJson.length === 0) {
+    return '';
+  }
+  const extracted: string = extractComposerDisplayText(metadataRawJson);
+  if (extracted.length === 0) {
+    return '';
+  }
+  const cleaned: string = sanitizeComposerProtocolText(stripQuoteMarkers(extracted));
   if (cleaned.length > 0) {
     return cleaned;
   }
-  const quotes: QuoteRef[] = quoteRefs.length > 0 ? quoteRefs : parseQuoteRefs(raw);
-  return quotes.length > 0 ? `引用：${quoteChipLabel(quotes[0], 36)}` : '（仅包含附件）';
+  const quotes: QuoteRef[] = parseQuoteRefs(extracted);
+  return quotes.length > 0 ? `引用：${quoteChipLabel(quotes[0], 36)}` : '';
+}
+
+export function promptContentPreview(content: PromptContentPart[], quoteRefs: QuoteRef[] = []): string {
+  const raw: string = promptTextPartsRaw(content);
+  const hasAttachments: boolean = hasPromptAttachments(content);
+  const injected: InjectedChatPrompt | undefined = unwrapInjectedChatPrompt(raw);
+  if (injected !== undefined && (injected.kind === 'injection' || injected.kind === 'task')) {
+    if (quoteRefs.length > 0) {
+      return `引用：${quoteChipLabel(quoteRefs[0], 36)}`;
+    }
+    return hasAttachments ? '（仅包含附件）' : '';
+  }
+  const source: string = injected !== undefined ? injected.text : raw;
+  const cleaned: string = sanitizeComposerProtocolText(stripQuoteMarkers(source));
+  if (cleaned.length > 0) {
+    return cleaned;
+  }
+  const quotes: QuoteRef[] = quoteRefs.length > 0 ? quoteRefs : parseQuoteRefs(source);
+  if (quotes.length > 0) {
+    return `引用：${quoteChipLabel(quotes[0], 36)}`;
+  }
+  return hasAttachments ? '（仅包含附件）' : '';
 }
 
 export function promptPreview(item: PromptQueueItem): string {
-  const flattened: string = promptContentPreview(item.content).replace(/\s+/g, ' ');
+  const preferred: string = promptMetadataPreview(item.metadataRawJson);
+  const body: string = preferred.length > 0 ? preferred : promptContentPreview(item.content);
+  const flattened: string = body.replace(/\s+/g, ' ').trim();
   return flattened.length > 48 ? `${flattened.substring(0, 48)}…` : flattened;
+}
+
+export function isVisibleRemotePrompt(item: PromptQueueItem): boolean {
+  return promptPreview(item).length > 0;
 }

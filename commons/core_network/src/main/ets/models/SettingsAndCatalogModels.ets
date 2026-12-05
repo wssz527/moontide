@@ -13,33 +13,7 @@ export type ProviderConnectionStatus = 'connected' | 'error' | 'unconfigured';
 
 export type SkillSource = string;
 
-export type ToolSource = 'builtin' | 'skill' | 'mcp';
-
-export type McpTransportType = 'stdio' | 'http' | 'sse';
-
 export type McpExecutorKind = 'local' | 'kaos';
-
-export type McpAuthStatus =
-  | 'not-applicable'
-  | 'bearer-token'
-  | 'oauth-required'
-  | 'oauth-authorized'
-  | 'oauth-expired'
-  | 'unavailable';
-
-export type McpInspectOrigin = 'global' | 'plugin' | 'caller';
-
-export type PluginHealthState = 'ok' | 'error';
-
-export type PluginSourceKind = 'local-path' | 'zip-url' | 'github';
-
-export type PluginOriginKind = 'marketplace' | 'custom' | 'unknown';
-
-export type PluginActionKind = 'enable' | 'disable' | 'remove';
-
-export type MarketplaceClassification = 'official' | 'third_party';
-
-export type MarketplaceTier = 'official' | 'curated' | 'third-party';
 
 export interface LocalizedMessageText {
   en: string;
@@ -337,15 +311,6 @@ export interface ActivateSkillResult {
   skillName: string;
 }
 
-export interface ToolItem {
-  name: string;
-  description: string;
-  inputSchemaRawJson?: string;
-  source: ToolSource;
-  mcpServerId?: string;
-  active?: boolean;
-}
-
 export interface McpStdioServerConfig {
   transport: 'stdio';
   command: string;
@@ -389,145 +354,7 @@ export interface McpServerEntry {
   mutable: boolean;
 }
 
-export type CreateMcpServerRequest = McpServerCreateRequest;
-
 export interface McpServerCreateRequest {
   name: string;
   config: McpServerConfig;
-}
-
-export interface McpGlobalServerLocator {
-  source: 'global';
-  name: string;
-}
-
-export interface McpPluginServerLocator {
-  source: 'plugin';
-  pluginId: string;
-  serverName: string;
-}
-
-export type McpServerLocator = McpGlobalServerLocator | McpPluginServerLocator;
-
-export interface McpInspectRequest {
-  targets?: McpServerLocator[];
-  cwd?: string;
-}
-
-export interface McpInspectItem {
-  serverId: string;
-  locator: McpServerLocator;
-  runtimeName: string;
-  canonicalUrl?: string;
-  origin: McpInspectOrigin;
-  config: McpServerConfig;
-  enabled: boolean;
-  editable: boolean;
-  authStatus: McpAuthStatus;
-  checkedAt: number;
-  error?: string;
-}
-
-export interface McpServerTestRequest {
-  name?: string;
-  server?: McpServerCreateRequest;
-}
-
-export interface McpServerTestResult {
-  success: boolean;
-  output: string;
-}
-
-export interface McpAuthStatusItem {
-  name: string;
-  authStatus: McpAuthStatus;
-}
-
-export interface McpAuthBeginResult {
-  status: 'authorization-required' | 'already-authorized';
-  flowId?: string;
-  authorizationUrl?: string;
-}
-
-export interface McpAuthCompleteRequest {
-  flowId: string;
-  timeoutMs?: number;
-}
-
-export interface McpAuthCancelRequest {
-  flowId: string;
-}
-
-export interface PluginGithubRef {
-  kind: 'branch' | 'tag' | 'sha';
-  value: string;
-}
-
-export interface PluginGithubSource {
-  owner: string;
-  repo: string;
-  ref: PluginGithubRef;
-  installedSha?: string;
-}
-
-export interface PluginSkillSummary {
-  name: string;
-  displayName?: string;
-  description?: string;
-}
-
-export interface PluginItem {
-  id: string;
-  displayName: string;
-  description?: string;
-  shortDescription?: string;
-  longDescription?: string;
-  version?: string;
-  enabled: boolean;
-  state: PluginHealthState;
-  skillCount: number;
-  mcpServerCount: number;
-  enabledMcpServerCount: number;
-  hookCount: number;
-  commandCount: number;
-  hasErrors: boolean;
-  source: PluginSourceKind;
-  origin: PluginOriginKind;
-  catalogId?: string;
-  installedAt: string;
-  originalSource?: string;
-  github?: PluginGithubSource;
-  skills?: PluginSkillSummary[];
-}
-
-export interface MarketplacePluginInstalledInfo {
-  version?: string;
-  enabled: boolean;
-}
-
-export interface MarketplacePluginEntry {
-  id: string;
-  classification: MarketplaceClassification;
-  tier: MarketplaceTier;
-  displayName: string;
-  description?: string;
-  shortDescription?: string;
-  longDescription?: string;
-  homepage?: string;
-  keywords: string[];
-  version?: string;
-  source?: string;
-  iconUrl?: string;
-  sha256sum?: string;
-  platforms: string[];
-  installed?: MarketplacePluginInstalledInfo;
-  updateAvailable: boolean;
-  capabilityId?: string;
-}
-
-export interface InstallPluginRequest {
-  source?: string;
-  marketplaceId?: string;
-  expectedVersion?: string;
-  expectedSha256?: string;
 }

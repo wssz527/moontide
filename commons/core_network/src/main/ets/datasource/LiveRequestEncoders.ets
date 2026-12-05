@@ -20,14 +20,12 @@ import {
   FsGrepRequest,
   FsListRequest,
   FsReadRequest,
-  FsSearchRequest,
-  FsSuggestRequest
+  FsSearchRequest
 } from '../models/WorkspacePanelModels';
 import {
   ConfigThinkingSetting,
   GlobalConfigPatch,
   McpServerConfig,
-  McpServerLocator,
   ProviderModelSpec,
   ProviderSaveRequest
 } from '../models/SettingsAndCatalogModels';
@@ -43,8 +41,10 @@ export function buildSessionListQuery(query?: SessionListQuery): QueryPair[] {
   if (query.workspaceId !== undefined && query.workspaceId.length > 0) {
     pairs.push({ key: 'workspace_id', value: query.workspaceId });
   }
-  if (query.workspaceIds !== undefined && query.workspaceIds.length > 0) {
-    pairs.push({ key: 'workspace_ids', value: query.workspaceIds.join(',') });
+  for (const id of query.workspaceIds ?? []) {
+    if (id.length > 0 && id !== query.workspaceId) {
+      pairs.push({ key: 'workspace_id', value: id });
+    }
   }
   if (query.archived !== undefined) {
     pairs.push({ key: 'archived', value: query.archived });
@@ -55,8 +55,8 @@ export function buildSessionListQuery(query?: SessionListQuery): QueryPair[] {
   if (query.busy !== undefined) {
     pairs.push({ key: 'busy', value: query.busy ? 'true' : 'false' });
   }
-  if (query.activity !== undefined && query.activity.length > 0) {
-    pairs.push({ key: 'activity', value: query.activity.join(',') });
+  for (const activity of query.activity ?? []) {
+    pairs.push({ key: 'activity', value: activity });
   }
   if (query.updatedAfter !== undefined) {
     pairs.push({ key: 'updated_after', value: query.updatedAfter });
@@ -122,11 +122,6 @@ export function buildLegacySessionListQuery(query?: SessionListQuery): QueryPair
     const key: string | undefined = renamed.get(pair.key);
     if (key !== undefined) {
       pairs.push({ key: key, value: pair.value });
-    } else if (pair.key === 'workspace_ids') {
-      const ids: string[] = query.workspaceIds ?? [];
-      for (let j: number = 0; j < ids.length; j++) {
-        pairs.push({ key: 'workspace.id', value: ids[j] });
-      }
     } else if (pair.key === 'updated_after' || pair.key === 'updated_before') {
       const timestamp: number = /^\d+$/.test(pair.value) ? Number(pair.value) : Date.parse(pair.value);
       if (Number.isSafeInteger(timestamp) && timestamp >= 0) {
@@ -135,13 +130,11 @@ export function buildLegacySessionListQuery(query?: SessionListQuery): QueryPair
     } else if (pair.key === 'sort') {
       pairs.push({ key: 'sort', value: `meta.${pair.value}` });
     } else if (pair.key === 'activity') {
-      const activity: string[] = pair.value.split(',');
-      if (activity.indexOf('turn') >= 0) {
-        activity.push('running', 'approval', 'question');
-      }
-      const supported: string[] = activity.filter((value: string): boolean => value !== 'turn' && value !== 'background');
-      for (let j: number = 0; j < supported.length; j++) {
-        pairs.push({ key: 'activity.status', value: supported[j] });
+      if (pair.value === 'turn') {
+        pairs.push({ key: 'activity.status', value: 'running' }, { key: 'activity.status', value: 'approval' },
+          { key: 'activity.status', value: 'question' });
+      } else if (pair.value !== 'background') {
+        pairs.push({ key: 'activity.status', value: pair.value });
       }
     } else if (pair.key === 'view' || pair.key === 'include' || pair.key === 'page_size' ||
       pair.key === 'page_token' || pair.key === 'page') {
@@ -512,10 +505,6 @@ export function encodeFsSearchRequest(req: FsSearchRequest, workspace?: string, 
   return stringifyJson(out);
 }
 
-export function encodeFsSuggestRequest(workspace: string, req: FsSuggestRequest): string {
-  return encodeFsSearchRequest(req, workspace, req.showHidden);
-}
-
 export function encodeFsGrepRequest(req: FsGrepRequest): string {
   const out: JsonMap = { 'pattern': req.pattern };
   if (req.regex !== undefined) {
@@ -813,23 +802,6 @@ export function encodeMcpServerConfig(cfg: McpServerConfig, legacy: boolean = fa
     }
   }
   return out;
-}
-
-export function encodeMcpServerLocator(locator: McpServerLocator, legacy: boolean = false): JsonMap {
-  if (locator.source === 'plugin') {
-    if (legacy) {
-      return { 'source': 'plugin', 'pluginId': locator.pluginId, 'serverName': locator.serverName };
-    }
-    return {
-      'source': 'plugin',
-      'plugin_id': locator.pluginId,
-      'server_name': locator.serverName
-    };
-  }
-  return {
-    'source': 'global',
-    'name': locator.name
-  };
 }
 
 export function encodeSaveSshHostRequest(req: SaveSshHostRequest): string {

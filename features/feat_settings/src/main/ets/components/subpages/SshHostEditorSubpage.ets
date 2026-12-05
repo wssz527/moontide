@@ -1,10 +1,8 @@
 import {
   getKimiPalette,
   KimiColorPalette,
-  KimiRadius,
   KimiSpacing,
   KimiTypography,
-  scaleChromeFontSize,
   scaleFontSize,
   scaleLineHeight
 } from '@kimi/core_design';
@@ -15,9 +13,15 @@ import {
   WorkspaceFocusStore
 } from '@kimi/core_network';
 import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
+import { nextSshHostId } from '../../models/SettingsUiTypes';
 import { PendingSshHostDraft, takePendingSshHostDraft } from '../../models/SettingsSubpageSessionCache';
 import { SettingsInlineField } from '../common/SettingsPrimitives';
-import { SettingsGroupedCard, SettingsRowDivider, SettingsSwitchItemRow } from '../common/SettingsNativeRows';
+import {
+  SettingsBottomActionBar,
+  SettingsGroupedCard,
+  SettingsRowDivider,
+  SettingsSwitchItemRow
+} from '../common/SettingsNativeRows';
 
 @ComponentV2
 export struct SshHostEditorSubpage {
@@ -40,7 +44,8 @@ export struct SshHostEditorSubpage {
   private existingIds: string[] = [];
   private disposed: boolean = false;
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
   }
 
@@ -67,24 +72,6 @@ export struct SshHostEditorSubpage {
     this.disposed = true;
   }
 
-  private nextHostId(raw: string): string {
-    let base: string = '';
-    const source: string = raw.trim().toLowerCase();
-    for (let i: number = 0; i < source.length; i++) {
-      const code: number = source.charCodeAt(i);
-      const valid: boolean = (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 45 || code === 95;
-      base += valid ? source.charAt(i) : '-';
-    }
-    base = base.length > 0 ? base : 'host';
-    let candidate: string = `ssh-${base}`;
-    let suffix: number = 2;
-    while (this.existingIds.indexOf(candidate) >= 0) {
-      candidate = `ssh-${base}-${suffix}`;
-      suffix += 1;
-    }
-    return candidate;
-  }
-
   private async saveHost(): Promise<void> {
     if (this.saving) {
       return;
@@ -102,8 +89,7 @@ export struct SshHostEditorSubpage {
       enabled: this.hostFormEnabled,
       identityFile: this.hostFormIdentityFile.trim()
     };
-    const editing: boolean = this.hostFormId.length > 0;
-    const hostId: string = editing ? this.hostFormId : this.nextHostId(target);
+    const hostId: string = this.hostFormId.length > 0 ? this.hostFormId : nextSshHostId(target, this.existingIds);
     this.saving = true;
     this.noticeError = false;
     this.noticeText = '';
@@ -194,7 +180,7 @@ export struct SshHostEditorSubpage {
             Text(this.noticeText)
               .fontSize(scaleFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
               .lineHeight(scaleLineHeight(18, this.prefs.appFontScale))
-              .fontColor(this.noticeError ? this.palette().dangerRed : this.palette().textSecondary)
+              .fontColor(this.noticeError ? this.palette.dangerRed : this.palette.textSecondary)
               .width('100%')
               .padding({ left: 4, right: 4 })
           }
@@ -213,48 +199,25 @@ export struct SshHostEditorSubpage {
       .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
 
-      Row({ space: KimiSpacing.XS }) {
-        Button('取消')
-          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().textPrimary)
-          .backgroundColor(this.palette().surfaceSubtle)
-          .borderRadius(KimiRadius.PILL)
-          .border({ width: 1, color: this.palette().borderHairline })
-          .height(42)
-          .layoutWeight(1)
-          .enabled(!this.saving)
-          .onClick(() => {
-            if (this.onDone !== undefined) {
-              this.onDone();
-            }
-          })
-
-        Button(this.saving ? '正在保存…' : '保存')
-          .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().primaryOnBrand)
-          .backgroundColor(this.palette().primaryBrand)
-          .borderRadius(KimiRadius.PILL)
-          .height(42)
-          .layoutWeight(1)
-          .enabled(!this.saving)
-          .onClick(() => {
-            void this.saveHost();
-          })
-      }
-      .width('100%')
-      .padding({
-        left: KimiSpacing.MD,
-        right: KimiSpacing.MD,
-        top: KimiSpacing.SM,
-        bottom: Math.max(KimiSpacing.MD, this.bottomReserveVp)
+      SettingsBottomActionBar({
+        secondaryLabel: '取消',
+        primaryLabel: this.saving ? '正在保存…' : '保存',
+        secondaryEnabled: !this.saving,
+        primaryEnabled: !this.saving,
+        isDark: this.focus.isDarkTheme(),
+        bottomReserveVp: this.bottomReserveVp,
+        onSecondary: (): void => {
+          if (this.onDone !== undefined) {
+            this.onDone();
+          }
+        },
+        onPrimary: (): void => {
+          void this.saveHost();
+        }
       })
-      .backgroundColor(this.palette().canvasBg)
-      .border({ width: { top: 0.5 }, color: this.palette().borderHairline })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette().canvasBg)
+    .backgroundColor(this.palette.canvasBg)
   }
 }

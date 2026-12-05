@@ -492,16 +492,36 @@ export struct TasksWorkbenchTab {
     }
   }
 
-  @Monitor('focus.realtimeChannelRevision')
-  onRealtimeChannelChanged(): void {
+  @Monitor('focus.realtimeChannelRevision', 'focus.connectionHealth', 'signals.connectionReadySeq')
+  onChannelOrConnectionChanged(monitor: IMonitor): void {
     this.refreshChannelReadiness();
-    if (!this.channelCanWrite && this.watchTask !== undefined) {
-      this.watchRecovering = true;
+    if (monitor.dirty.includes('focus.realtimeChannelRevision')) {
+      if (!this.channelCanWrite && this.watchTask !== undefined) {
+        this.watchRecovering = true;
+      }
+      if (!this.disposed && this.focus.activeWorkspaceTab === 'tasks' && this.accessBlockReason().length === 0) {
+        void this.reloadTasks();
+      }
     }
-    if (this.disposed || this.focus.activeWorkspaceTab !== 'tasks' || this.accessBlockReason().length > 0) {
-      return;
+    if (monitor.dirty.includes('focus.connectionHealth') &&
+      this.focus.activeWorkspaceTab === 'tasks' && this.focus.activeHostId.length === 0) {
+      if (this.focus.connectionHealth === ConnectionHealthState.RECONNECTING && this.watchTask !== undefined) {
+        this.watchRecovering = true;
+      } else if (this.focus.connectionHealth === ConnectionHealthState.ONLINE && this.watchTask === undefined) {
+        void this.reloadAll();
+      }
     }
-    void this.reloadTasks();
+    if (monitor.dirty.includes('signals.connectionReadySeq')) {
+      const snapshot: RemoteSourceSnapshot | undefined = this.watchSnapshot;
+      const task: TaskState | undefined = this.watchTask;
+      if (snapshot !== undefined && task !== undefined && this.isActiveSource(snapshot)) {
+        this.watchRecovering = false;
+        void this.refreshOutput(snapshot, task, this.watchRevision);
+      }
+      if (!this.disposed && this.focus.activeWorkspaceTab === 'tasks' && this.accessBlockReason().length === 0) {
+        void this.reloadTasks();
+      }
+    }
   }
 
   @Monitor('focus.lastScenarioEventSeq')
@@ -516,43 +536,8 @@ export struct TasksWorkbenchTab {
     }
   }
 
-  @Monitor('focus.connectionHealth')
-  onConnectionChanged(): void {
-    this.refreshChannelReadiness();
-    if (this.focus.activeWorkspaceTab !== 'tasks' || this.focus.activeHostId.length > 0) {
-      return;
-    }
-    if (this.focus.connectionHealth === ConnectionHealthState.RECONNECTING && this.watchTask !== undefined) {
-      this.watchRecovering = true;
-    } else if (this.focus.connectionHealth === ConnectionHealthState.ONLINE && this.watchTask === undefined) {
-      void this.reloadAll();
-    }
-  }
-
-  @Monitor('signals.connectionReadySeq')
-  onConnectionReady(): void {
-    this.refreshChannelReadiness();
-    const snapshot: RemoteSourceSnapshot | undefined = this.watchSnapshot;
-    const task: TaskState | undefined = this.watchTask;
-    if (snapshot !== undefined && task !== undefined && this.isActiveSource(snapshot)) {
-      this.watchRecovering = false;
-      void this.refreshOutput(snapshot, task, this.watchRevision);
-    }
-    if (!this.disposed && this.focus.activeWorkspaceTab === 'tasks' && this.accessBlockReason().length === 0) {
-      void this.reloadTasks();
-    }
-  }
-
-  @Monitor('signals.taskListSeq')
-  onTaskListFrame(): void {
-    if (this.focus.activeWorkspaceTab !== 'tasks') {
-      return;
-    }
-    void this.reloadTasks();
-  }
-
-  @Monitor('signals.taskSeq')
-  onTaskChanged(): void {
+  @Monitor('signals.taskListSeq', 'signals.taskSeq')
+  onTaskListOrItemFrame(): void {
     if (this.focus.activeWorkspaceTab !== 'tasks') {
       return;
     }

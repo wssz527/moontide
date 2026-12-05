@@ -5,21 +5,14 @@ import {
   ContextItemDetail, ContextItemsPage, ContextItemSummary, ContextSummarySnapshot, ListContextItemsRequest
 } from '../models/ContextInspectorModels';
 import {
-  BuiltinCapabilityItem,
   DeviceListResponse,
-  OAuthLoginCancelResult,
-  OAuthLoginFlow,
-  OAuthLoginStartRequest,
-  OAuthLogoutResult,
   OAuthUsageResult,
   OAuthUserInfoResult,
   RcDevice,
   RealtimeChannelReadiness,
   RealtimeChannelState,
-  RelayOAuthExchangeRequest,
   RelayUserProfile,
   RemoteControlTunnelStatus,
-  ServerAuthSnapshot,
   ServerCapabilities,
   ServerMeta
 } from '../models/AuthAndDeviceModels';
@@ -27,7 +20,6 @@ import {
   AgentRuntimeState,
   AgentTurnsPage,
   ConversationTurnState,
-  filterSideChatVisibleTurns,
   GoalState,
   PromptContentPart,
   PromptQueueItem,
@@ -79,25 +71,11 @@ import {
   CatalogProviderItem,
   GlobalConfigPatch,
   GlobalConfigSnapshot,
-  InstallPluginRequest,
-  MarketplacePluginEntry,
-  McpAuthBeginResult,
-  McpAuthCancelRequest,
-  McpAuthCompleteRequest,
-  McpAuthStatus,
-  McpAuthStatusItem,
-  McpInspectItem,
-  McpInspectRequest,
   McpServerConfig,
   McpServerCreateRequest,
   McpServerEntry,
-  McpServerLocator,
-  McpServerTestRequest,
-  McpServerTestResult,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
-  PluginActionKind,
-  PluginItem,
   ProviderItem,
   ProviderModelSpec,
   ProviderRefreshResult,
@@ -105,8 +83,7 @@ import {
   SetDefaultModelResult,
   resolveThinkingSpec,
   SkillItem,
-  ThinkingSpec,
-  ToolItem
+  ThinkingSpec
 } from '../models/SettingsAndCatalogModels';
 import {
   BatchSessionActionResult,
@@ -126,29 +103,22 @@ import {
   SaveSshHostRequest,
   SessionAgentConfigPatch,
   SessionActivity,
-  SessionEnvironmentBinding,
-  SessionEnvironmentInfo,
   SessionListQuery,
   SessionListResponse,
   SessionListSort,
   RatingAppearance,
   RatingEvent,
   SessionSummary,
-  SessionWarning,
   SessionWorkspaceGroup,
   SshHostItem,
   SshHostTestResult,
   UndoTurnRequest,
   UndoTurnResult,
   UpdateSessionProfileRequest,
-  UpdateWorkspaceRequest,
   withSessionListPageToken,
   WorkspaceItem
 } from '../models/WorkspaceAndSessionModels';
 import {
-  BrowserElementAnnotation,
-  BrowserTabState,
-  BrowserViewportPreset,
   FileDiffRequest,
   FileDiffResponse,
   FsEntry,
@@ -163,7 +133,6 @@ import {
   FsSearchHit,
   FsSearchRequest,
   FsSearchResponse,
-  FsSuggestRequest,
   GitPullRequestInfo,
   GitStatusRequest,
   GitStatusResponse,
@@ -178,14 +147,12 @@ import {
 } from '../models/WorkspacePanelModels';
 import {
   WsAgentFrame,
-  WsCapabilityChangedGlobalEvent,
   WsConfigGlobalEvent,
   WsContextFrame,
   WsEventListener,
   WsGoalFrame,
   WsHostChangedGlobalEvent,
   WsInteractionFrame,
-  WsInvalidatedGlobalEvent,
   WsItemDeltaFrame,
   WsItemFrame,
   WsServerFrame,
@@ -215,10 +182,7 @@ import {
 import {
   createDemoAgentRuntime,
   createDemoApprovalInteraction,
-  createDemoAuthSnapshot,
   createDemoBaseTurns,
-  createDemoBrowserState,
-  createDemoBuiltinCapabilities,
   createDemoCapabilities,
   createDemoCatalogProviders,
   createDemoDevices,
@@ -226,13 +190,11 @@ import {
   createDemoFileTree,
   createDemoGitStatus,
   createDemoGlobalConfig,
-  createDemoMarketplacePlugins,
   createDemoMcpServers,
   createDemoModelSwitchConfirmConfig,
   createDemoModels,
   createDemoPlanInteraction,
   createDemoPlanReviewDisplay,
-  createDemoPlugins,
   createDemoProviders,
   createDemoQuestionInteraction,
   createDemoRelayUser,
@@ -242,7 +204,6 @@ import {
   createDemoSkills,
   createDemoSshHosts,
   createDemoTasks,
-  createDemoTools,
   createDemoTurnFileBeforeContent,
   createDemoTurnFileChanges,
   createDemoUnifiedDiff,
@@ -337,7 +298,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
   private btwTurnsByAgent: Map<string, ConversationTurnState[]> = new Map<string, ConversationTurnState[]>();
   private interactionsBySession: Map<string, InteractionState[]> = new Map<string, InteractionState[]>();
   private tasksBySession: Map<string, TaskState[]> = new Map<string, TaskState[]>();
-  private browserBySession: Map<string, BrowserTabState> = new Map<string, BrowserTabState>();
   private queuedPromptsBySession: Map<string, PromptQueueItem[]> = new Map<string, PromptQueueItem[]>();
   private activePromptBySession: Map<string, PromptQueueItem> = new Map<string, PromptQueueItem>();
   private uploadedFiles: Map<string, UploadedFileMeta> = new Map<string, UploadedFileMeta>();
@@ -347,11 +307,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
   private providers: ProviderItem[] = createDemoProviders();
   private globalConfig: GlobalConfigSnapshot = createDemoGlobalConfig();
   private mcpServers: McpServerEntry[] = createDemoMcpServers();
-  private builtinCapabilities: BuiltinCapabilityItem[] = createDemoBuiltinCapabilities();
-  private plugins: PluginItem[] = createDemoPlugins();
-  private mcpAuthByServer: Map<string, McpAuthStatus> = new Map<string, McpAuthStatus>();
-  private mcpAuthFlowToServer: Map<string, string> = new Map<string, string>();
-
   private remoteControlEnabled: boolean = true;
   private streamTimerId: number = -1;
   private taskTimerId: number = -1;
@@ -370,7 +325,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     this.promptPredictions.clear();
     this.interactionsBySession.clear();
     this.tasksBySession.clear();
-    this.browserBySession.clear();
     this.queuedPromptsBySession.clear();
     this.activePromptBySession.clear();
     this.slowTaskSyncedSessions.clear();
@@ -381,7 +335,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
       this.turnsBySession.set(s.id, createDemoBaseTurns(s.id));
       this.interactionsBySession.set(s.id, []);
       this.tasksBySession.set(s.id, createDemoTasks(s.id));
-      this.browserBySession.set(s.id, createDemoBrowserState());
     }
   }
 
@@ -1053,16 +1006,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return this.region;
   }
 
-  setRegion(region: RelayRegion): void {
-    this.region = region;
-    this.activeTarget = {
-      deviceId: this.activeTarget.deviceId,
-      hostId: this.activeTarget.hostId,
-      routeLayer: this.activeTarget.routeLayer,
-      region: region
-    };
-  }
-
   getActiveTarget(): RemoteTargetContext {
     return this.activeTarget;
   }
@@ -1423,10 +1366,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return createDemoRelayUser();
   }
 
-  async exchangeRelayOAuthToken(_request: RelayOAuthExchangeRequest): Promise<void> {
-    return;
-  }
-
   async logoutRelay(): Promise<void> {
     this.stopTimers();
     this.emitHealth(ConnectionHealthState.DISCONNECTED, '演示模式已退出');
@@ -1505,65 +1444,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     this.workspaces.push(ws);
     this.emitWorkspaceGlobal('created', ws);
     return ws;
-  }
-
-  async updateWorkspace(
-    workspaceId: string,
-    request: UpdateWorkspaceRequest,
-    _hostId?: string
-  ): Promise<WorkspaceItem> {
-    this.guardNotSleeping();
-    const ws: WorkspaceItem | undefined = this.workspaces.find((w: WorkspaceItem) => w.id === workspaceId);
-    if (ws === undefined) {
-      throw new RemoteApiError({
-        message: '工作区不存在',
-        httpStatus: 404,
-        bizCode: RemoteErrorCode.WORKSPACE_NOT_FOUND
-      });
-    }
-    if (request.name !== undefined) {
-      ws.name = request.name;
-    }
-    if (request.additionalDirs !== undefined) {
-      ws.additionalDirs = request.additionalDirs;
-    }
-    this.emitWorkspaceGlobal('updated', ws);
-    return ws;
-  }
-
-  async deleteWorkspace(workspaceId: string, _hostId?: string): Promise<boolean> {
-    this.guardNotSleeping();
-    const found: WorkspaceItem | undefined = this.workspaces.find((w: WorkspaceItem) => w.id === workspaceId);
-    if (found === undefined) {
-      return false;
-    }
-    this.workspaces = this.workspaces.filter((w: WorkspaceItem) => w.id !== workspaceId);
-    this.emitWorkspaceGlobal('deleted', found);
-    return true;
-  }
-
-  async promoteWorkspacePrimaryDir(
-    workspaceId: string,
-    path: string,
-    _hostId?: string
-  ): Promise<WorkspaceItem> {
-    this.guardNotSleeping();
-    const ws: WorkspaceItem | undefined = this.workspaces.find((w: WorkspaceItem) => w.id === workspaceId);
-    if (ws === undefined) {
-      throw new RemoteApiError({
-        message: '工作区不存在',
-        httpStatus: 404,
-        bizCode: RemoteErrorCode.WORKSPACE_NOT_FOUND
-      });
-    }
-    ws.root = path;
-    this.emitWorkspaceGlobal('updated', ws);
-    return ws;
-  }
-
-  async getWorkspaceTrust(workspaceId: string, _hostId?: string): Promise<boolean> {
-    const ws: WorkspaceItem | undefined = this.workspaces.find((w: WorkspaceItem) => w.id === workspaceId);
-    return ws !== undefined ? ws.trusted : false;
   }
 
   async setWorkspaceTrust(workspaceId: string, trusted: boolean, _hostId?: string): Promise<boolean> {
@@ -1750,7 +1630,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     this.turnsBySession.set(s.id, []);
     this.interactionsBySession.set(s.id, []);
     this.tasksBySession.set(s.id, []);
-    this.browserBySession.set(s.id, createDemoBrowserState());
     this.emitSessionGlobal('created', s);
     return s;
   }
@@ -1822,71 +1701,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return session.title;
   }
 
-  async getSessionWarnings(sessionId: string, hostId?: string): Promise<SessionWarning[]> {
-    this.guardNotSleeping();
-    const session: SessionSummary = await this.getSession(sessionId, undefined, hostId);
-    const warnings: SessionWarning[] = [];
-    if (session.cwd.length === 0) {
-      warnings.push({
-        code: 'workspace-root-missing',
-        message: '该会话尚未绑定工作区目录，请在会话信息中重新选择目录。',
-        severity: 'warning'
-      });
-    }
-    if (session.metadataRawJson.indexOf('"oversized"') >= 0) {
-      warnings.push({
-        code: 'agents-md-oversized',
-        message: 'AGENTS.md 体积超过建议上限，可能拖慢首轮上下文构建。',
-        severity: 'warning'
-      });
-    }
-    if (session.hostId.length > 0) {
-      const host: SshHostItem | undefined = this.sshHosts.find((h: SshHostItem) => h.id === session.hostId);
-      if (host !== undefined && host.status !== 'ready') {
-        warnings.push({
-          code: 'host-not-ready',
-          message: `SSH 主机「${host.name}」当前状态为 ${host.status}，会话可能无法立即执行。`,
-          severity: 'error'
-        });
-      }
-    }
-    return warnings;
-  }
-
-  async getSessionEnvironment(sessionId: string, _hostId?: string): Promise<SessionEnvironmentBinding> {
-    const session: SessionSummary = await this.getSession(sessionId);
-    return {
-      workspaceId: session.workspaceId,
-      environmentId: session.hostId.length > 0 ? session.hostId : 'local',
-      cwd: session.cwd
-    };
-  }
-
-  async getSessionEnvironments(sessionId: string, _hostId?: string): Promise<SessionEnvironmentInfo[]> {
-    const session: SessionSummary = await this.getSession(sessionId);
-    const list: SessionEnvironmentInfo[] = [
-      { environmentId: 'local', type: 'local', status: 'ready' }
-    ];
-    for (let i = 0; i < this.sshHosts.length; i++) {
-      const host: SshHostItem = this.sshHosts[i];
-      list.push({
-        environmentId: host.id,
-        type: 'ssh',
-        status: host.status === 'ready' ? 'ready' : (host.status === 'connecting' ? 'connecting' : 'disconnected'),
-        connectError: host.connectError.length > 0 ? host.connectError : undefined
-      });
-    }
-    if (session.hostId.length > 0) {
-      const bound: SessionEnvironmentInfo | undefined = list.find(
-        (item: SessionEnvironmentInfo) => item.environmentId === session.hostId
-      );
-      if (bound === undefined) {
-        list.push({ environmentId: session.hostId, type: 'ssh', status: 'pending' });
-      }
-    }
-    return list;
-  }
-
   async cancelSession(sessionId: string, _request?: CancelSessionRequest, _hostId?: string): Promise<boolean> {
     this.stopTimers();
     const focus: WorkspaceFocusStore = getWorkspaceFocusStore();
@@ -1914,10 +1728,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     };
     this.emitWs(idleFrame);
     return true;
-  }
-
-  async waitSessionIdle(sessionId: string, _timeoutMs?: number, _hostId?: string): Promise<SessionSummary> {
-    return this.getSession(sessionId);
   }
 
   async archiveSession(sessionId: string, _hostId?: string): Promise<boolean> {
@@ -1950,21 +1760,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
         succeeded += 1;
       }
       results.push({ id: ids[i], ok: ok });
-    }
-    return { results: results, succeeded: succeeded, failed: ids.length - succeeded };
-  }
-
-  async batchRestoreSessions(ids: string[], _hostId?: string): Promise<BatchSessionActionResult> {
-    const results: BatchSessionItemResult[] = [];
-    let succeeded: number = 0;
-    for (let i = 0; i < ids.length; i++) {
-      try {
-        await this.restoreSession(ids[i]);
-        succeeded += 1;
-        results.push({ id: ids[i], ok: true });
-      } catch (_err) {
-        results.push({ id: ids[i], ok: false, error: 'Not found' });
-      }
     }
     return { results: results, succeeded: succeeded, failed: ids.length - succeeded };
   }
@@ -2551,17 +2346,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
       turns: this.turnsBySession.get(sessionId) ?? [],
       hasMore: false
     };
-  }
-
-  async listSideChatVisibleTurns(
-    sessionId: string,
-    agentId: string,
-    beforeOrdinal?: number,
-    pageSize?: number,
-    hostId?: string
-  ): Promise<AgentTurnsPage> {
-    const page: AgentTurnsPage = await this.listAgentTurns(sessionId, agentId, beforeOrdinal, pageSize, hostId);
-    return { turns: filterSideChatVisibleTurns(page.turns), hasMore: page.hasMore };
   }
 
   async getAgentRuntimeSnapshot(
@@ -3414,14 +3198,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     };
   }
 
-  async suggestWorkspaceFiles(
-    _workspace: string,
-    request: FsSuggestRequest,
-    hostId?: string
-  ): Promise<FsSearchResponse> {
-    return this.searchSessionFiles(DEMO_SESSION_ID, request, hostId);
-  }
-
   async getGitStatus(
     _sessionId: string,
     _request?: GitStatusRequest,
@@ -3631,42 +3407,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return current;
   }
 
-  async getBrowserState(sessionId: string): Promise<BrowserTabState> {
-    this.guardNotSleeping();
-    const tab: BrowserTabState = this.browserBySession.get(sessionId) ?? createDemoBrowserState();
-    this.browserBySession.set(sessionId, tab);
-    return tab;
-  }
-
-  async navigateBrowser(sessionId: string, url: string): Promise<BrowserTabState> {
-    const tab: BrowserTabState = await this.getBrowserState(sessionId);
-    tab.url = url;
-    tab.title = `演示预览 · ${url}`;
-    tab.history.unshift({
-      url: url,
-      title: tab.title,
-      visitedAt: this.nowIso()
-    });
-    return tab;
-  }
-
-  async setBrowserViewport(sessionId: string, viewport: BrowserViewportPreset): Promise<BrowserTabState> {
-    const tab: BrowserTabState = await this.getBrowserState(sessionId);
-    tab.viewport = viewport;
-    return tab;
-  }
-
-  async setBrowserTakeover(sessionId: string, manualTakeover: boolean): Promise<BrowserTabState> {
-    const tab: BrowserTabState = await this.getBrowserState(sessionId);
-    tab.manualTakeover = manualTakeover;
-    return tab;
-  }
-
-  async submitBrowserAnnotation(sessionId: string, annotation: BrowserElementAnnotation): Promise<void> {
-    const tab: BrowserTabState = await this.getBrowserState(sessionId);
-    tab.annotations.push(annotation);
-  }
-
   async getConfig(_hostId?: string): Promise<GlobalConfigSnapshot> {
     this.guardNotSleeping();
     return this.globalConfig;
@@ -3772,31 +3512,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return this.globalConfig;
   }
 
-  async getAuthSnapshot(_hostId?: string): Promise<ServerAuthSnapshot> {
-    return createDemoAuthSnapshot();
-  }
-
-  async startOAuthLogin(request?: OAuthLoginStartRequest, _hostId?: string): Promise<OAuthLoginFlow> {
-    return {
-      flowId: this.nextId('oauth'),
-      provider: request?.provider ?? 'kimi',
-      status: 'authenticated',
-      userCode: 'DEMO-2600'
-    };
-  }
-
-  async pollOAuthLogin(_provider?: string, _hostId?: string): Promise<OAuthLoginFlow | undefined> {
-    return undefined;
-  }
-
-  async cancelOAuthLogin(_provider?: string, _hostId?: string): Promise<OAuthLoginCancelResult> {
-    return { cancelled: true, status: 'cancelled' };
-  }
-
-  async logoutManagedOAuth(provider?: string, _hostId?: string): Promise<OAuthLogoutResult> {
-    return { loggedOut: true, provider: provider ?? 'kimi' };
-  }
-
   async getOAuthUsage(_provider?: string, _hostId?: string): Promise<OAuthUsageResult> {
     return {
       kind: 'ok',
@@ -3863,7 +3578,7 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return this.providers;
   }
 
-  async getProvider(providerId: string, _hostId?: string): Promise<ProviderItem> {
+  private async getProvider(providerId: string, _hostId?: string): Promise<ProviderItem> {
     const found: ProviderItem | undefined = this.providers.find((p: ProviderItem) => p.id === providerId);
     if (found !== undefined) {
       return found;
@@ -3933,10 +3648,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     return { activated: true, skillName: skillName };
   }
 
-  async listTools(_sessionId?: string, _hostId?: string): Promise<ToolItem[]> {
-    return createDemoTools();
-  }
-
   async listMcpServers(_hostId?: string): Promise<McpServerEntry[]> {
     return this.mcpServers;
   }
@@ -3946,50 +3657,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
       return config.auth === 'oauth';
     }
     return false;
-  }
-
-  private mcpAuthStatusOf(entry: McpServerEntry): McpAuthStatus {
-    const config: McpServerConfig = entry.config;
-    if (config.transport === 'http' || config.transport === 'sse') {
-      if (config.auth !== 'oauth') {
-        const bearer: string | undefined = config.bearerTokenEnvVar;
-        return bearer !== undefined && bearer.length > 0 ? 'bearer-token' : 'not-applicable';
-      }
-      return this.mcpAuthByServer.get(entry.name) ?? 'oauth-required';
-    }
-    return 'not-applicable';
-  }
-
-  private findMcpEntry(locator: McpServerLocator): McpServerEntry {
-    if (locator.source === 'global') {
-      const found: McpServerEntry | undefined = this.mcpServers.find(
-        (entry: McpServerEntry) => entry.name === locator.name
-      );
-      if (found !== undefined) {
-        return found;
-      }
-    } else {
-      const byPlugin: McpServerEntry | undefined = this.mcpServers.find(
-        (entry: McpServerEntry) => entry.name === locator.serverName && entry.origin === 'plugin'
-      );
-      if (byPlugin !== undefined) {
-        return byPlugin;
-      }
-    }
-    throw new RemoteApiError({
-      message: 'MCP 服务不存在或不属于当前可管理范围',
-      httpStatus: 404,
-      bizCode: RemoteErrorCode.MCP_SERVER_NOT_FOUND
-    });
-  }
-
-  private emitCatalogInvalidation(kind: 'models' | 'plugins'): void {
-    const frame: WsInvalidatedGlobalEvent = {
-      type: 'invalidated',
-      kind: kind,
-      eventCreatedAt: this.nowIso()
-    };
-    this.emitWs(frame);
   }
 
   private emitWorkspaceGlobal(change: 'created' | 'updated' | 'deleted', workspace: WorkspaceItem): void {
@@ -4011,35 +3678,6 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
     this.emitWs(frame);
   }
 
-  async createMcpServer(request: McpServerCreateRequest, _hostId?: string): Promise<McpServerEntry[]> {
-    if (request.name.trim().length === 0) {
-      throw new RemoteApiError({
-        message: 'MCP 服务名称不能为空',
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.VALIDATION_FAILED
-      });
-    }
-    const duplicate: McpServerEntry | undefined = this.mcpServers.find(
-      (entry: McpServerEntry) => entry.name === request.name
-    );
-    if (duplicate !== undefined) {
-      throw new RemoteApiError({
-        message: `MCP 服务 ${request.name} 已存在，请改名后再添加`,
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.VALIDATION_FAILED
-      });
-    }
-    this.mcpServers.push({
-      name: request.name,
-      config: request.config,
-      source: 'global',
-      origin: 'global',
-      mutable: true
-    });
-    await this.updateConfig({});
-    return this.mcpServers;
-  }
-
   async updateMcpServer(name: string, request: McpServerCreateRequest | McpServerConfig, _cwdOrHostId?: string,
     _hostId?: string): Promise<McpServerEntry[]> {
     const config: McpServerConfig = (request as McpServerCreateRequest).config ?? (request as McpServerConfig);
@@ -4052,282 +3690,8 @@ export class MockRemoteDataSource implements IRemoteDataSource, IMockScenarioCon
       });
     }
     found.config = config;
-    if (!this.isOauthMcpConfig(config)) {
-      this.mcpAuthByServer.delete(name);
-    }
     await this.updateConfig({});
     return this.mcpServers;
-  }
-
-  async deleteMcpServer(name: string, _hostId?: string): Promise<McpServerEntry[]> {
-    const found: McpServerEntry | undefined = this.mcpServers.find((m: McpServerEntry) => m.name === name);
-    if (found === undefined) {
-      throw new RemoteApiError({
-        message: `MCP 服务 ${name} 不存在`,
-        httpStatus: 404,
-        bizCode: RemoteErrorCode.MCP_SERVER_NOT_FOUND
-      });
-    }
-    this.mcpServers = this.mcpServers.filter((m: McpServerEntry) => m.name !== name);
-    this.mcpAuthByServer.delete(name);
-    await this.updateConfig({});
-    return this.mcpServers;
-  }
-
-  async inspectMcpServers(_request?: McpInspectRequest, _hostId?: string): Promise<McpInspectItem[]> {
-    return this.mcpServers.map((entry: McpServerEntry): McpInspectItem => {
-      return {
-        serverId: entry.name,
-        locator: { source: 'global', name: entry.name },
-        runtimeName: entry.name,
-        origin: 'global',
-        config: entry.config,
-        enabled: entry.config.enabled !== false,
-        editable: entry.mutable,
-        authStatus: this.mcpAuthStatusOf(entry),
-        checkedAt: Date.now()
-      };
-    });
-  }
-
-  async testMcpServer(request: McpServerTestRequest, _hostId?: string): Promise<McpServerTestResult> {
-    const name: string | undefined = request.name ?? (request.server !== undefined ? request.server.name : undefined);
-    if (name === undefined) {
-      throw new RemoteApiError({
-        message: '需要提供服务名称或服务配置才能执行连通性测试',
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.VALIDATION_FAILED
-      });
-    }
-    const found: McpServerEntry | undefined = this.mcpServers.find((m: McpServerEntry) => m.name === name);
-    if (found === undefined) {
-      return { success: false, output: `未找到 MCP 服务 ${name}，无法执行握手测试` };
-    }
-    if (found.config.enabled === false) {
-      return { success: false, output: `${name} 已停用，启用后才能执行连通性测试` };
-    }
-    const transport: string = found.config.transport;
-    return { success: true, output: `${name}（${transport}）握手成功，工具列表已同步（18ms）` };
-  }
-
-  async getMcpAuthStatuses(_hostId?: string): Promise<McpAuthStatusItem[]> {
-    return this.mcpServers.map((entry: McpServerEntry): McpAuthStatusItem => {
-      return { name: entry.name, authStatus: this.mcpAuthStatusOf(entry) };
-    });
-  }
-
-  async beginMcpAuth(locator: McpServerLocator, _hostId?: string): Promise<McpAuthBeginResult> {
-    const entry: McpServerEntry = this.findMcpEntry(locator);
-    if (!this.isOauthMcpConfig(entry.config)) {
-      throw new RemoteApiError({
-        message: `${entry.name} 未配置 OAuth，静态凭据服务无需交互式授权`,
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED
-      });
-    }
-    const current: McpAuthStatus = this.mcpAuthStatusOf(entry);
-    if (current === 'oauth-authorized') {
-      return { status: 'already-authorized' };
-    }
-    const flowId: string = this.nextId('mcp-flow');
-    this.mcpAuthFlowToServer.set(flowId, entry.name);
-    this.mcpAuthByServer.set(entry.name, 'oauth-required');
-    return {
-      status: 'authorization-required',
-      flowId: flowId,
-      authorizationUrl: `https://auth.example.com/oauth/authorize?server=${entry.name}&flow=${flowId}`
-    };
-  }
-
-  async completeMcpAuth(request: McpAuthCompleteRequest, _hostId?: string): Promise<void> {
-    const serverName: string | undefined = this.mcpAuthFlowToServer.get(request.flowId);
-    if (serverName === undefined) {
-      throw new RemoteApiError({
-        message: 'OAuth 授权流程不存在或已取消，请重新发起授权',
-        httpStatus: 409,
-        bizCode: RemoteErrorCode.MCP_OAUTH_FAILED
-      });
-    }
-    this.mcpAuthFlowToServer.delete(request.flowId);
-    this.mcpAuthByServer.set(serverName, 'oauth-authorized');
-  }
-
-  async cancelMcpAuth(request: McpAuthCancelRequest, _hostId?: string): Promise<void> {
-    const serverName: string | undefined = this.mcpAuthFlowToServer.get(request.flowId);
-    if (serverName === undefined) {
-      throw new RemoteApiError({
-        message: 'OAuth 授权流程不存在或已结束，无需取消',
-        httpStatus: 404,
-        bizCode: RemoteErrorCode.MCP_OAUTH_FAILED
-      });
-    }
-    this.mcpAuthFlowToServer.delete(request.flowId);
-    this.mcpAuthByServer.set(serverName, 'oauth-required');
-  }
-
-  async resetMcpAuth(locator: McpServerLocator, _hostId?: string): Promise<void> {
-    const entry: McpServerEntry = this.findMcpEntry(locator);
-    if (!this.isOauthMcpConfig(entry.config)) {
-      throw new RemoteApiError({
-        message: `${entry.name} 未使用 OAuth，没有可清除的授权凭据`,
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED
-      });
-    }
-    const pendingFlow: string[] = [];
-    this.mcpAuthFlowToServer.forEach((server: string, flowId: string) => {
-      if (server === entry.name) {
-        pendingFlow.push(flowId);
-      }
-    });
-    for (let i = 0; i < pendingFlow.length; i++) {
-      this.mcpAuthFlowToServer.delete(pendingFlow[i]);
-    }
-    this.mcpAuthByServer.set(entry.name, 'oauth-required');
-  }
-
-  async listCapabilities(_hostId?: string): Promise<BuiltinCapabilityItem[]> {
-    return this.builtinCapabilities;
-  }
-
-  async getCapability(capabilityId: string, _hostId?: string): Promise<BuiltinCapabilityItem> {
-    const found: BuiltinCapabilityItem | undefined = this.builtinCapabilities.find(
-      (c: BuiltinCapabilityItem) => c.id === capabilityId
-    );
-    if (found !== undefined) {
-      return found;
-    }
-    throw new RemoteApiError({
-      message: `能力 ${capabilityId} 未注册`,
-      httpStatus: 404,
-      bizCode: RemoteErrorCode.CAPABILITY_NOT_FOUND
-    });
-  }
-
-  async installCapability(
-    capabilityId: string,
-    _stopRunningProcesses?: boolean,
-    _hostId?: string
-  ): Promise<BuiltinCapabilityItem> {
-    const cap: BuiltinCapabilityItem = await this.getCapability(capabilityId);
-    if (!cap.supported) {
-      throw new RemoteApiError({
-        message: `能力 ${cap.displayName} 在当前平台不受支持`,
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED
-      });
-    }
-    cap.state = 'ready';
-    cap.install = { running: false, percent: 100, note: '演示环境：安装步骤已全部通过' };
-    for (let i = 0; i < cap.steps.length; i++) {
-      cap.steps[i].state = 'ok';
-    }
-    const frame: WsCapabilityChangedGlobalEvent = {
-      type: 'event.capability.changed',
-      capabilityId: cap.id,
-      install: cap.install,
-      eventCreatedAt: this.nowIso()
-    };
-    this.emitWs(frame);
-    return cap;
-  }
-
-  async listPlugins(_hostId?: string): Promise<PluginItem[]> {
-    return this.plugins;
-  }
-
-  async getPlugin(pluginId: string, _locale?: string, _hostId?: string): Promise<PluginItem> {
-    const found: PluginItem | undefined = this.plugins.find((p: PluginItem) => p.id === pluginId);
-    if (found !== undefined) {
-      return found;
-    }
-    throw new RemoteApiError({
-      message: `插件 ${pluginId} 未安装`,
-      httpStatus: 404,
-      bizCode: RemoteErrorCode.PLUGIN_NOT_FOUND
-    });
-  }
-
-  async listPluginMarketplace(_hostId?: string): Promise<MarketplacePluginEntry[]> {
-    const entries: MarketplacePluginEntry[] = createDemoMarketplacePlugins();
-    // Merge live install state so the marketplace mirrors listPlugins() instead of a static catalog.
-    for (let i = 0; i < entries.length; i++) {
-      const entry: MarketplacePluginEntry = entries[i];
-      const installed: PluginItem | undefined = this.plugins.find((p: PluginItem) => p.id === entry.id);
-      if (installed !== undefined) {
-        entry.installed = { version: installed.version, enabled: installed.enabled };
-        entry.updateAvailable = entry.version !== undefined && installed.version !== undefined &&
-          entry.version !== installed.version;
-      } else {
-        entry.installed = undefined;
-        entry.updateAvailable = false;
-      }
-    }
-    return entries;
-  }
-
-  async installPlugin(request: InstallPluginRequest, _hostId?: string): Promise<PluginItem> {
-    const pluginId: string = request.marketplaceId ?? this.nextId('plugin');
-    const existing: PluginItem | undefined = this.plugins.find((p: PluginItem) => p.id === pluginId);
-    if (existing !== undefined) {
-      throw new RemoteApiError({
-        message: `插件 ${pluginId} 已安装，如需更新请先移除后重装`,
-        httpStatus: 409,
-        bizCode: RemoteErrorCode.PATH_ALREADY_EXISTS
-      });
-    }
-    if (request.marketplaceId === undefined && (request.source === undefined || request.source.length === 0)) {
-      throw new RemoteApiError({
-        message: '安装插件需要 marketplaceId 或自定义 source 路径',
-        httpStatus: 400,
-        bizCode: RemoteErrorCode.VALIDATION_FAILED
-      });
-    }
-    const catalogEntry: MarketplacePluginEntry | undefined = request.marketplaceId !== undefined
-      ? createDemoMarketplacePlugins().find((e: MarketplacePluginEntry) => e.id === request.marketplaceId)
-      : undefined;
-    const item: PluginItem = {
-      id: pluginId,
-      displayName: catalogEntry !== undefined ? catalogEntry.displayName : pluginId,
-      shortDescription: catalogEntry !== undefined ? catalogEntry.shortDescription : '自定义来源演示插件',
-      version: request.expectedVersion ?? (catalogEntry !== undefined ? catalogEntry.version : '1.0.0'),
-      enabled: true,
-      state: 'ok',
-      skillCount: 1,
-      mcpServerCount: 0,
-      enabledMcpServerCount: 0,
-      hookCount: 0,
-      commandCount: 0,
-      hasErrors: false,
-      source: request.source !== undefined && request.source.length > 0 ? 'local-path' : 'github',
-      origin: catalogEntry !== undefined ? 'marketplace' : 'custom',
-      catalogId: request.marketplaceId,
-      originalSource: request.source,
-      installedAt: this.nowIso()
-    };
-    this.plugins.push(item);
-    this.emitCatalogInvalidation('plugins');
-    return item;
-  }
-
-  async mutatePlugin(pluginId: string, action: PluginActionKind, _hostId?: string): Promise<boolean> {
-    const found: PluginItem | undefined = this.plugins.find((p: PluginItem) => p.id === pluginId);
-    if (found === undefined) {
-      throw new RemoteApiError({
-        message: `插件 ${pluginId} 未安装，无法执行 ${action}`,
-        httpStatus: 404,
-        bizCode: RemoteErrorCode.PLUGIN_NOT_FOUND
-      });
-    }
-    if (action === 'remove') {
-      this.plugins = this.plugins.filter((p: PluginItem) => p.id !== pluginId);
-      this.emitCatalogInvalidation('plugins');
-      return true;
-    }
-    found.enabled = action === 'enable';
-    found.state = found.enabled ? 'ok' : found.state;
-    this.emitCatalogInvalidation('plugins');
-    return true;
   }
 
   async listSshHosts(): Promise<SshHostItem[]> {

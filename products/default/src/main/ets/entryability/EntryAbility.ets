@@ -364,13 +364,15 @@ export default class EntryAbility extends UIAbility {
     const vault: AuthVault = getAuthVault();
     DataSourceProvider.bindCredentialProvider(new EntryAuthCredentialProvider(vault, () => this.canUseRemoteServices()));
     this.notificationCoordinator = new RemoteNotificationCoordinator(this.context, getWorkspaceFocusStore(), prefs);
-    this.notificationCoordinator.start();
     void this.restoreRemoteSession(prefs).catch((error: BusinessError): void => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'Remote session restore failed (%{public}d)', error.code ?? -1);
     }).finally((): void => {
-      if (this.canUseRemoteServices() && !this.remoteSessionRestored) {
-        this.remoteSessionRestored = true;
-        void this.openNotificationSession();
+      if (this.canUseRemoteServices() && !this.destroyed) {
+        this.notificationCoordinator?.start();
+        if (!this.remoteSessionRestored) {
+          this.remoteSessionRestored = true;
+          void this.openNotificationSession();
+        }
       }
     });
   }

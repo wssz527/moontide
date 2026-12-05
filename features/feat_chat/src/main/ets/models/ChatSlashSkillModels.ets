@@ -203,3 +203,72 @@ export function stepSlashHighlightIndex(currentIndex: number, count: number, del
   const normalized: number = ((currentIndex + delta) % count + count) % count;
   return normalized;
 }
+
+export function isSoftKeyboardCompressed(stageHeightVp: number, windowHeightVp: number): boolean {
+  return stageHeightVp > 0 && windowHeightVp > 0 && (windowHeightVp - stageHeightVp) > 180;
+}
+
+export function shouldHideAmbientChatStrips(
+  slashOverlayOpen: boolean,
+  stageHeightVp: number,
+  windowHeightVp: number
+): boolean {
+  if (slashOverlayOpen) {
+    return true;
+  }
+  return isSoftKeyboardCompressed(stageHeightVp, windowHeightVp) && stageHeightVp < 360;
+}
+
+export function computeSlashOverlayScrollMaxHeight(
+  stageHeightVp: number,
+  topReserveVp: number,
+  compactHeight: boolean,
+  hasTopChips: boolean
+): number {
+  const baseMax: number = compactHeight ? 168 : 228;
+  if (stageHeightVp <= 0) {
+    return baseMax;
+  }
+  const usableVp: number = stageHeightVp - Math.max(0, topReserveVp);
+  const reservedVp: number = hasTopChips ? 204 : 176;
+  const availableForList: number = usableVp - reservedVp;
+  if (availableForList >= baseMax) {
+    return baseMax;
+  }
+  return Math.max(56, Math.floor(availableForList));
+}
+
+export const APPROVAL_DOCK_MAX_HEIGHT_COMPACT_VP: number = 232;
+export const APPROVAL_DOCK_MAX_HEIGHT_REGULAR_VP: number = 380;
+
+export function computeApprovalDockMaxHeight(
+  stageHeightVp: number,
+  windowHeightVp: number,
+  topReserveVp: number,
+  compactHeight: boolean,
+  hasFeedbackOrCustomInput: boolean
+): number {
+  const baseMax: number = compactHeight
+    ? APPROVAL_DOCK_MAX_HEIGHT_COMPACT_VP
+    : APPROVAL_DOCK_MAX_HEIGHT_REGULAR_VP;
+  if (!isSoftKeyboardCompressed(stageHeightVp, windowHeightVp)) {
+    return baseMax;
+  }
+  const usableVp: number = stageHeightVp - Math.max(0, topReserveVp);
+  const composerReserveVp: number = hasFeedbackOrCustomInput ? 136 : 164;
+  const availableVp: number = Math.floor(usableVp - composerReserveVp);
+  return Math.min(baseMax, Math.max(104, availableVp));
+}
+
+export function computeComposerSheetMaxHeight(
+  stageHeightVp: number,
+  windowHeightVp: number,
+  isPopover: boolean
+): number {
+  const baseMax: number = Math.floor(windowHeightVp * (isPopover ? 0.66 : 0.86));
+  if (!isSoftKeyboardCompressed(stageHeightVp, windowHeightVp)) {
+    return baseMax;
+  }
+  const compressedCap: number = Math.max(180, Math.floor(stageHeightVp - (isPopover ? 24 : 12)));
+  return Math.min(baseMax, compressedCap);
+}

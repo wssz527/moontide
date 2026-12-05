@@ -327,22 +327,28 @@ export struct SideChatBtwModal {
   }
 
   @Monitor('focus.activeSessionId', 'focus.activeDeviceId', 'focus.activeHostId',
-    'focus.activeDataSourceMode', 'focus.activeRelayRegion', 'focus.remoteFocusRevision')
-  onSessionChanged(): void {
-    this.controller.syncForFocusChange();
-    this.autoFollow = true;
-    this.bindActiveScope();
-    this.consumePendingSeed();
-  }
-
-  @Monitor('focus.pendingSideChatSeedSeq')
-  onSeedChanged(): void {
-    this.consumePendingSeed();
-  }
-
-  @Monitor('focus.realtimeChannelRevision')
-  onRealtimeChannelChanged(): void {
-    this.controller.syncForRealtimeChannelChange();
+    'focus.activeDataSourceMode', 'focus.activeRelayRegion', 'focus.remoteFocusRevision',
+    'focus.pendingSideChatSeedSeq', 'focus.realtimeChannelRevision')
+  onSideChatFocusChanged(monitor: IMonitor): void {
+    const scopeChanged: boolean = monitor.dirty.includes('focus.activeSessionId') ||
+      monitor.dirty.includes('focus.activeDeviceId') ||
+      monitor.dirty.includes('focus.activeHostId') ||
+      monitor.dirty.includes('focus.activeDataSourceMode') ||
+      monitor.dirty.includes('focus.activeRelayRegion') ||
+      monitor.dirty.includes('focus.remoteFocusRevision');
+    if (scopeChanged) {
+      this.controller.syncForFocusChange();
+      this.autoFollow = true;
+      this.bindActiveScope();
+      this.consumePendingSeed();
+      return;
+    }
+    if (monitor.dirty.includes('focus.pendingSideChatSeedSeq')) {
+      this.consumePendingSeed();
+    }
+    if (monitor.dirty.includes('focus.realtimeChannelRevision')) {
+      this.controller.syncForRealtimeChannelChange();
+    }
   }
 
   @Monitor('sessionView.contentRevision')

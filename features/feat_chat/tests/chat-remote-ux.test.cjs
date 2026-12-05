@@ -47,6 +47,7 @@ const network = {
   ...loadEts(path.join(networkModels, 'ProtocolEnvelope.ets')),
   ...loadEts(path.join(networkModels, 'ChatQuoteModels.ets')),
   ...loadEts(path.join(networkModels, 'SettingsAndCatalogModels.ets')),
+  ...loadEts(path.join(networkModels, 'DomainLabels.ets')),
   ...loadEts(path.join(networkModels, '../datasource/LiveConversationMappers.ets'))
 };
 platform.set('@kimi/core_network', network);
@@ -2745,3 +2746,170 @@ for (const scenario of ['recovers', 'keeps failing', 'attachment changes']) {
     }
   });
 }
+
+test('refreshInPlace preserves a live WS approval when REST fails with CAPABILITY_UNSUPPORTED or returns matching pending items', async (t) => {
+  const { controller, sessionId, emit, setInteractions } = controllerFixture(t, 'approval-refresh-stability');
+  await controller.attach(sessionId);
+  const approval = Object.assign(new InteractionState(), {
+    interactionId: 'ws-approval-1',
+    sessionId,
+    agentId: 'main',
+    status: 'pending',
+    kind: 'approval',
+    approvalRequest: { toolName: 'Bash', action: 'npm test', expiresAt: '2026-12-04T00:00:00Z' }
+  });
+  emit({ type: 'interaction', sessionId, agentId: 'main', interaction: approval });
+  assert.deepEqual(controller.pendingApprovals.map((entry) => entry.interactionId), ['ws-approval-1']);
+
+  const unsupported = Promise.reject(new RemoteApiError({
+    message: 'unsupported',
+    httpStatus: 404,
+    bizCode: network.RemoteErrorCode.CAPABILITY_UNSUPPORTED,
+    recoverable: false
+  }));
+  unsupported.catch(() => {});
+  setInteractions(unsupported);
+  await controller.refreshInPlace('reconnect');
+  assert.deepEqual(controller.pendingApprovals.map((entry) => entry.interactionId), ['ws-approval-1']);
+
+  setInteractions([approval]);
+  await controller.refreshInPlace('attach-cached');
+  assert.deepEqual(controller.pendingApprovals.map((entry) => entry.interactionId), ['ws-approval-1']);
+});
+
+function unsupportedPromptQueue() {
+  return new RemoteApiError({ message: 'missing prompts route', httpStatus: 404,
+    bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED });
+}
+
+test('a modern prompts route 404 preserves the remote strip and pauses foreground auto dispatch', async (t) => {
+  const { controller, sessionId, calls, start, end, agent, setRemote, setListPrompts } =
+    controllerFixture(t, 'modern-queue-404');
+  setRemote([prompt('desktop', 'queued')]);
+  await controller.attach(sessionId);
+  await controller.syncQueue();
+  assert.deepEqual(controller.queuedPrompts.map((item) => item.promptId), ['desktop']);
+  start(1);
+  controller.enqueueIfBusy(draft('local'), sessionId, true);
+  setListPrompts(() => { throw unsupportedPromptQueue(); });
+  end(1);
+  agent('idle');
+  await controller.syncQueue();
+  await nextTimer();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(controller.queuedPrompts.map((item) => item.promptId), ['desktop']);
+  assert.equal(controller.localQueue.drafts[0].id, 'local');
+});
+
+test('normal completion after a legacy prompts fallback drains local drafts in the foreground and background', async (t) => {
+  for (const background of [false, true]) {
+    await t.test(background ? 'background' : 'foreground', async (subtest) => {
+      const { controller, sessionId, focus, calls, start, end, agent, setListPrompts } =
+        controllerFixture(subtest, `legacy-prompt-fallback-${background}`);
+      setListPrompts(() => ({ active: undefined, queued: [] }));
+      await controller.attach(sessionId);
+      start(1);
+      controller.enqueueIfBusy(draft('local'), sessionId, true);
+      if (background) {
+        focus.activeSessionId = 'other';
+        focus.focusRevision++;
+        await controller.attach('other');
+      }
+      agent('idle');
+      await nextTimer();
+      assert.deepEqual(calls, []);
+      end(1);
+      await nextTimer();
+      assert.deepEqual(calls, [['submit', 'local', 'ssh-a', sessionId]]);
+    });
+  }
+});
+
+test('a modern prompts route 404 pauses background dispatch until queue reconciliation succeeds', async (t) => {
+  const { controller, sessionId, focus, calls, start, end, agent, setListPrompts } =
+    controllerFixture(t, 'modern-background-queue-404');
+  const firstRead = deferred();
+  let available = false;
+  setListPrompts((id) => {
+    if (id === sessionId && !available) {
+      firstRead.resolve();
+      throw unsupportedPromptQueue();
+    }
+    return { queued: [] };
+  });
+  await controller.attach(sessionId);
+  start(1);
+  controller.enqueueIfBusy(draft('local'), sessionId, true);
+  focus.activeSessionId = 'other';
+  focus.focusRevision++;
+  await controller.attach('other');
+  end(1);
+  agent('idle');
+  await firstRead.promise;
+  await nextTimer();
+  assert.deepEqual(calls, []);
+  available = true;
+  agent('idle');
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'local', 'ssh-a', sessionId]]);
+});
+
+test('empty host internal prompts stay hidden in queue strip without releasing local auto-send early', async (t) => {
+  const { controller, sessionId, calls, start, end, agent, setRemote } =
+    controllerFixture(t, 'hidden-internal-remote-queue');
+  const hiddenGoal = { promptId: 'msg_goal_cont', status: 'queued', content: [] };
+  const hiddenTask = {
+    promptId: 'task:bash-1:killed',
+    status: 'queued',
+    content: [{ type: 'text', text: '<notification id="task:bash-1:killed" category="task" type="task.killed">stopped</notification>' }]
+  };
+  const realMeta = { promptId: 'desktop-skill', status: 'queued', content: [], metadataRawJson: '{"display_text":"/review"}' };
+  setRemote([hiddenGoal, hiddenTask, realMeta]);
+  await controller.attach(sessionId);
+  await controller.syncQueue();
+  assert.deepEqual(controller.queuedPrompts.map((entry) => entry.promptId), ['desktop-skill']);
+  assert.deepEqual(controller.queueStripItems(), [{ id: 'desktop-skill', preview: '/review', origin: 'remote' }]);
+  assert.deepEqual(buildQueueStripItems([], [hiddenGoal, hiddenTask, realMeta]), [
+    { id: 'desktop-skill', preview: '/review', origin: 'remote' }
+  ]);
+
+  setRemote([hiddenGoal]);
+  await controller.syncQueue();
+  assert.deepEqual(controller.queuedPrompts, []);
+  assert.deepEqual(controller.queueStripItems(), []);
+  assert.equal(controller.hasQueuedPrompts, false);
+
+  start(1);
+  const skillOnly = new LocalPromptDraft('local-skill', { content: [], promptId: 'local-skill' }, '',
+    [new ComposerChip('skill', 'review', 'review')], [], '', 'ssh-a');
+  assert.equal(skillOnly.previewText, '/review');
+  assert.equal(controller.enqueueIfBusy(skillOnly, sessionId, true), true);
+  end(1);
+  agent('idle');
+  await controller.syncQueue();
+  await nextTimer();
+  assert.deepEqual(calls, []);
+
+  setRemote([]);
+  await controller.syncQueue();
+  await nextTimer();
+  assert.deepEqual(calls, [['submit', 'local-skill', 'ssh-a', sessionId]]);
+});
+
+test('goal continuation opener marks round boundary without user bubble body or fork action', () => {
+  const rows = buildRows('chat', [
+    turn(1, [opener('u1', '开始执行'), item('a1', 'assistant_message', '第一阶段')]),
+    turn(2, [opener('g1', '', 'goal'), item('a2', 'assistant_message', '第二阶段')]),
+    turn(3, [opener('g2', '', 'goal')])
+  ]);
+  const g1 = rows.find((row) => row.itemId === 'g1');
+  const g2 = rows.find((row) => row.itemId === 'g2');
+  assert.deepEqual([g1.originKind, g1.originLabel, g1.hasUserMessageBody, g1.isGoalContinuationMarker, g1.canForkFromTurn],
+    ['goal', 'Goal 目标续跑', false, true, false]);
+  assert.deepEqual([g2.originKind, g2.originLabel, g2.hasUserMessageBody, g2.isGoalContinuationMarker, g2.canForkFromTurn],
+    ['goal', 'Goal 目标续跑', false, true, false]);
+  assert.deepEqual(tails(rows).map((row) => [row.itemId, row.roundCopyText, row.canForkFromTurn]), [
+    ['a1', '第一阶段', true],
+    ['a2', '第二阶段', true]
+  ]);
+});

@@ -171,7 +171,22 @@ const URL_PREFIX_HTTPS: string = 'https://';
 const URL_TRAILING: string = '.,;:!?)]}>\'"、。，；：！？）》」』';
 
 const FILE_PATH_START: RegExp = /^(?:\.\/)?(?:\.?[A-Za-z0-9_@+\u4e00-\u9fff][A-Za-z0-9_.@+\-\u4e00-\u9fff]*\/)+[A-Za-z0-9_.@+\-\u4e00-\u9fff]+\.[A-Za-z0-9][A-Za-z0-9_-]*(?::[1-9]\d*(?::[1-9]\d*)?)?/;
+const FILE_PATH_START_Y: RegExp = /(?:\.\/)?(?:\.?[A-Za-z0-9_@+\u4e00-\u9fff][A-Za-z0-9_.@+\-\u4e00-\u9fff]*\/)+[A-Za-z0-9_.@+\-\u4e00-\u9fff]+\.[A-Za-z0-9][A-Za-z0-9_-]*(?::[1-9]\d*(?::[1-9]\d*)?)?/y;
 const FILE_LINK_BOUNDARY: string = " \t\r\n([{<「『（，、：；。！？）》」』.,;:!?)]}>'\"";
+
+function execStickyAt(rx: RegExp, source: string, index: number): RegExpExecArray | null {
+  rx.lastIndex = index;
+  return rx.exec(source);
+}
+
+function isFilePathLeadChar(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) ||
+    code === 95 || code === 46 || code === 64 || code === 43 || (code >= 0x4e00 && code <= 0x9fff);
+}
+
+function isAsciiAlphaNum(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+}
 
 export function chatWorkspaceFilePath(value: string): string {
   const match: RegExpExecArray | null = FILE_PATH_START.exec(value);
@@ -790,6 +805,9 @@ function splitProseTables(text: string, startIndex: number): ChatTextSegment[] {
   if (text.length === 0) {
     return out;
   }
+  if (text.indexOf('|') < 0) {
+    return splitProseImages(text, startIndex);
+  }
   const rawLines: string[] = text.split('\n');
   let proseBuffer: string[] = [];
   let idx: number = startIndex;
@@ -923,6 +941,12 @@ function splitDisplayMathAndTables(text: string, startIndex: number): ChatTextSe
 }
 
 export function splitChatText(text: string): ChatTextSegment[] {
+  if (text.length === 0) {
+    return [];
+  }
+  if (text.indexOf('```') < 0 && text.indexOf('~~~') < 0) {
+    return splitDisplayMathAndTables(text, 0);
+  }
   const segments: ChatTextSegment[] = [];
   let cursor: number = 0;
   let proseStart: number = 0;
@@ -995,10 +1019,11 @@ function listMarkerOf(trimmed: string): string {
   return '';
 }
 
-const BREAK_TAG: RegExp = /^<br\s*\/?>/i;
-const INLINE_HTML_TAG: RegExp = /^<\/?(?:div|span|p|b|i|u|strong|em|mark|small|ins|del|s|kbd|details|summary|sup|sub|font|center|section|article|header|footer|blockquote)(?:\s+[^<>]*?)?\s*\/?>/i;
-const HTML_ANCHOR: RegExp = /^<a(?=\s)[^>]*?\s+href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a\s*>/i;
-const ENTITY: RegExp = /^&(?:#[0-9]+|#x[0-9a-f]+|[a-z]+);/i;
+const BREAK_TAG_Y: RegExp = /<br\s*\/?>/iy;
+const INLINE_HTML_TAG_Y: RegExp = /<\/?(?:div|span|p|b|i|u|strong|em|mark|small|ins|del|s|kbd|details|summary|sup|sub|font|center|section|article|header|footer|blockquote)(?:\s+[^<>]*?)?\s*\/?>/iy;
+const HTML_ANCHOR_Y: RegExp = /<a(?=\s)[^>]*?\s+href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a\s*>/iy;
+const ENTITY_Y: RegExp = /&(?:#[0-9]+|#x[0-9a-f]+|[a-z]+);/iy;
+const FOOTNOTE_Y: RegExp = /\[\^([^\]\s]+)\]/y;
 const NAMED_ENTITY: Map<string, string> = new Map<string, string>([
   ['nbsp', '\u00a0'], ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"],
   ['mdash', '\u2014'], ['ndash', '\u2013'], ['hellip', '\u2026'], ['rarr', '\u2192'], ['larr', '\u2190'],
@@ -1006,7 +1031,7 @@ const NAMED_ENTITY: Map<string, string> = new Map<string, string>([
 ]);
 const MARKDOWN_ESCAPE: RegExp = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const WEB_LINK: RegExp = /^(?:https?:\/\/|mailto:)/i;
-const AUTOLINK: RegExp = /^<((?:https?:\/\/|mailto:)[^<>\s]+)>/i;
+const AUTOLINK_Y: RegExp = /<((?:https?:\/\/|mailto:)[^<>\s]+)>/iy;
 const WORD_CHAR: RegExp = /^[\p{L}\p{N}_]$/u;
 
 function decodeHtmlEntity(entity: string): string {
@@ -1059,7 +1084,7 @@ function findEmphasisEnd(source: string, start: number, marker: string): number 
       }
     }
     if (ch === '<') {
-      const tag: RegExpExecArray | null = HTML_ANCHOR.exec(source.substring(cursor));
+      const tag: RegExpExecArray | null = execStickyAt(HTML_ANCHOR_Y, source, cursor);
       if (tag !== null) {
         cursor += tag[0].length;
         continue;
@@ -1098,21 +1123,33 @@ function inlineLink(rawLabel: string, rawTarget: string, depth: number): ChatInl
 }
 
 function parseInlineRuns(source: string, depth: number = 16): ChatInlineRun[] {
-  if (depth === 0) {
-    return [new ChatInlineRun('plain', source)];
+  if (depth === 0 || source.length === 0) {
+    return source.length === 0 ? [] : [new ChatInlineRun('plain', source)];
   }
+  const hasSlash: boolean = source.indexOf('/') >= 0;
+  const hasColonSlash: boolean = hasSlash && source.indexOf('://') >= 0;
   const runs: ChatInlineRun[] = [];
-  let plain: string = '';
+  let plainParts: string[] = [];
+  let plainStart: number = 0;
 
-  const flushPlain = (): void => {
-    if (plain.length > 0) {
-      runs.push(new ChatInlineRun('plain', plain));
-      plain = '';
+  const commitPlainRange = (end: number): void => {
+    if (end > plainStart) {
+      plainParts.push(source.substring(plainStart, end));
+    }
+  };
+
+  const flushPlain = (end: number): void => {
+    commitPlainRange(end);
+    if (plainParts.length > 0) {
+      const text: string = plainParts.length === 1 ? plainParts[0] : plainParts.join('');
+      runs.push(new ChatInlineRun('plain', text));
+      plainParts = [];
     }
   };
 
   let cursor: number = 0;
-  while (cursor < source.length) {
+  const len: number = source.length;
+  while (cursor < len) {
     const ch: string = source.charAt(cursor);
 
     if (ch === '`') {
@@ -1126,12 +1163,12 @@ function parseInlineRuns(source: string, depth: number = 16): ChatInlineRun[] {
         if (code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0) {
           code = code.substring(1, code.length - 1);
         }
-        const path: string = chatWorkspaceFilePath(code);
-        flushPlain();
+        const path: string = code.indexOf('/') >= 0 ? chatWorkspaceFilePath(code) : '';
+        flushPlain(cursor);
         runs.push(new ChatInlineRun(path.length > 0 ? 'file' : 'inline_code', code, 0, path));
         cursor = closeEnd;
+        plainStart = cursor;
       } else {
-        plain += source.substring(cursor, -closeEnd);
         cursor = -closeEnd;
       }
       continue;
@@ -1140,99 +1177,121 @@ function parseInlineRuns(source: string, depth: number = 16): ChatInlineRun[] {
     if (ch === '[') {
       const link: ChatMarkdownLink | undefined = parseChatMarkdownLinkAt(source, cursor);
       if (link !== undefined) {
-        flushPlain();
+        flushPlain(cursor);
         runs.push(inlineLink(link.label, link.target, depth));
         cursor = link.end;
+        plainStart = cursor;
         continue;
       }
-      const footnote: RegExpExecArray | null = /^\[\^([^\]\s]+)\]/.exec(source.substring(cursor));
+      const footnote: RegExpExecArray | null = execStickyAt(FOOTNOTE_Y, source, cursor);
       if (footnote !== null) {
-        plain += `[${footnote[1]}]`;
+        commitPlainRange(cursor);
+        plainParts.push(`[${footnote[1]}]`);
         cursor += footnote[0].length;
+        plainStart = cursor;
         continue;
       }
     }
 
     if (ch === '<') {
-      const tail: string = source.substring(cursor);
-      const anchor: RegExpExecArray | null = HTML_ANCHOR.exec(tail);
+      const anchor: RegExpExecArray | null = execStickyAt(HTML_ANCHOR_Y, source, cursor);
       if (anchor !== null) {
-        flushPlain();
+        flushPlain(cursor);
         runs.push(inlineLink(anchor[3], anchor[1] ?? anchor[2] ?? '', depth));
         cursor += anchor[0].length;
+        plainStart = cursor;
         continue;
       }
-      const link: RegExpExecArray | null = AUTOLINK.exec(tail);
+      const link: RegExpExecArray | null = execStickyAt(AUTOLINK_Y, source, cursor);
       if (link !== null) {
-        flushPlain();
+        flushPlain(cursor);
         runs.push(new ChatInlineRun('link', link[1], 0, link[1]));
         cursor += link[0].length;
+        plainStart = cursor;
         continue;
       }
-      const br: RegExpExecArray | null = BREAK_TAG.exec(tail);
+      const br: RegExpExecArray | null = execStickyAt(BREAK_TAG_Y, source, cursor);
       if (br !== null) {
-        plain += '\n';
+        commitPlainRange(cursor);
+        plainParts.push('\n');
         cursor += br[0].length;
+        plainStart = cursor;
         continue;
       }
-      const tag: RegExpExecArray | null = INLINE_HTML_TAG.exec(tail);
+      const tag: RegExpExecArray | null = execStickyAt(INLINE_HTML_TAG_Y, source, cursor);
       if (tag !== null) {
+        commitPlainRange(cursor);
         cursor += tag[0].length;
+        plainStart = cursor;
         continue;
       }
     }
 
     if (ch === '&') {
-      const entity: RegExpExecArray | null = ENTITY.exec(source.substring(cursor));
+      const entity: RegExpExecArray | null = execStickyAt(ENTITY_Y, source, cursor);
       if (entity !== null) {
-        plain += decodeHtmlEntity(entity[0]);
+        commitPlainRange(cursor);
+        plainParts.push(decodeHtmlEntity(entity[0]));
         cursor += entity[0].length;
+        plainStart = cursor;
         continue;
       }
     }
 
-    const marker: string = emphasisMarkerAt(source, cursor);
-    if (marker.length > 0) {
-      const innerStart: number = cursor + marker.length;
-      const close: number = findEmphasisEnd(source, innerStart, marker);
-      if (close >= 0) {
-        const body: string = source.substring(innerStart, close);
-        const path: string = marker === '**' ? chatWorkspaceFilePath(body) : '';
-        const kind: ChatInlineKind = marker === '~~' ? 'strikethrough'
-          : (marker === '***' ? 'bold_italic' : (marker.length === 1 ? 'italic' : 'bold'));
-        flushPlain();
-        if (path.length > 0) {
-          runs.push(new ChatInlineRun('file', body, 0, path));
-        } else {
-          for (const run of parseInlineRuns(body, depth - 1)) {
-            runs.push(run.kind === 'plain' ? new ChatInlineRun(kind, run.text) : run);
+    if (ch === '*' || ch === '_' || ch === '~' || ch === '=') {
+      const marker: string = emphasisMarkerAt(source, cursor);
+      if (marker.length > 0) {
+        const innerStart: number = cursor + marker.length;
+        const close: number = findEmphasisEnd(source, innerStart, marker);
+        if (close >= 0) {
+          const body: string = source.substring(innerStart, close);
+          const path: string = marker === '**' && body.indexOf('/') >= 0 ? chatWorkspaceFilePath(body) : '';
+          const kind: ChatInlineKind = marker === '~~' ? 'strikethrough'
+            : (marker === '***' ? 'bold_italic' : (marker.length === 1 ? 'italic' : 'bold'));
+          flushPlain(cursor);
+          if (path.length > 0) {
+            runs.push(new ChatInlineRun('file', body, 0, path));
+          } else {
+            for (const run of parseInlineRuns(body, depth - 1)) {
+              runs.push(run.kind === 'plain' ? new ChatInlineRun(kind, run.text) : run);
+            }
           }
-        }
-        cursor = close + marker.length;
-        continue;
-      }
-      plain += marker;
-      cursor = innerStart;
-      continue;
-    }
-
-    if (ch === '\\' && cursor + 1 < source.length && source.charAt(cursor + 1) === '(') {
-      const closeParen: number = source.indexOf('\\)', cursor + 2);
-      if (closeParen > cursor + 2) {
-        const formattedMath: string = formatLatexMath(source.substring(cursor + 2, closeParen), false);
-        if (formattedMath.length > 0) {
-          flushPlain();
-          runs.push(new ChatInlineRun('math', formattedMath));
-          cursor = closeParen + 2;
+          cursor = close + marker.length;
+          plainStart = cursor;
           continue;
         }
+        cursor = innerStart;
+        continue;
+      }
+    }
+
+    if (ch === '\\') {
+      if (cursor + 1 < len && source.charAt(cursor + 1) === '(') {
+        const closeParen: number = source.indexOf('\\)', cursor + 2);
+        if (closeParen > cursor + 2) {
+          const formattedMath: string = formatLatexMath(source.substring(cursor + 2, closeParen), false);
+          if (formattedMath.length > 0) {
+            flushPlain(cursor);
+            runs.push(new ChatInlineRun('math', formattedMath));
+            cursor = closeParen + 2;
+            plainStart = cursor;
+            continue;
+          }
+        }
+      }
+      if (cursor + 1 < len && MARKDOWN_ESCAPE.test(source.charAt(cursor + 1))) {
+        commitPlainRange(cursor);
+        plainParts.push(source.charAt(cursor + 1));
+        cursor += 2;
+        plainStart = cursor;
+        continue;
       }
     }
 
     if (ch === '$') {
-      const prevChar: string = cursor > 0 ? source.charAt(cursor - 1) : '';
-      const nextChar: string = cursor + 1 < source.length ? source.charAt(cursor + 1) : '';
-      const validOpen: boolean = prevChar !== '\\' && prevChar !== '$' && !/[0-9A-Za-z]/.test(prevChar) &&
+      const prevCode: number = cursor > 0 ? source.charCodeAt(cursor - 1) : 0;
+      const nextChar: string = cursor + 1 < len ? source.charAt(cursor + 1) : '';
+      const validOpen: boolean = prevCode !== 92 && prevCode !== 36 && !isAsciiAlphaNum(prevCode) &&
         nextChar.length > 0 && nextChar !== '$' && nextChar !== ' ' && nextChar !== '\t';
       if (validOpen) {
         let closeDollar: number = source.indexOf('$', cursor + 1);
@@ -1241,16 +1300,17 @@ function parseInlineRuns(source: string, depth: number = 16): ChatInlineRun[] {
         }
         if (closeDollar > cursor + 1) {
           const beforeClose: string = source.charAt(closeDollar - 1);
-          const afterClose: string = closeDollar + 1 < source.length ? source.charAt(closeDollar + 1) : '';
+          const afterCode: number = closeDollar + 1 < len ? source.charCodeAt(closeDollar + 1) : 0;
           const innerMath: string = source.substring(cursor + 1, closeDollar);
           const looksLikeCurrencyRange: boolean = /^[0-9][0-9,.]*$/.test(innerMath.trim());
-          if (beforeClose !== ' ' && beforeClose !== '\t' && afterClose !== '$' && !/[0-9A-Za-z]/.test(afterClose) &&
+          if (beforeClose !== ' ' && beforeClose !== '\t' && afterCode !== 36 && !isAsciiAlphaNum(afterCode) &&
             !looksLikeCurrencyRange) {
             const formattedMath: string = formatLatexMath(innerMath, false);
             if (formattedMath.length > 0) {
-              flushPlain();
+              flushPlain(cursor);
               runs.push(new ChatInlineRun('math', formattedMath));
               cursor = closeDollar + 1;
+              plainStart = cursor;
               continue;
             }
           }
@@ -1258,49 +1318,50 @@ function parseInlineRuns(source: string, depth: number = 16): ChatInlineRun[] {
       }
     }
 
-    if (ch === '\\' && MARKDOWN_ESCAPE.test(source.charAt(cursor + 1))) {
-      plain += source.charAt(cursor + 1);
-      cursor += 2;
-      continue;
-    }
-
-    const isUrlStart: boolean = (ch === 'h' || ch === 'H') &&
-      (source.substring(cursor, cursor + URL_PREFIX_HTTPS.length).toLowerCase() === URL_PREFIX_HTTPS ||
-        source.substring(cursor, cursor + URL_PREFIX_HTTP.length).toLowerCase() === URL_PREFIX_HTTP);
-    if (isUrlStart) {
-      let end: number = cursor;
-      while (end < source.length) {
-        const next: string = source.charAt(end);
-        if (next === ' ' || next === '\t' || next === '\n' || next === '<' || next === '>') {
-          break;
+    if (hasColonSlash && (ch === 'h' || ch === 'H')) {
+      const isUrlStart: boolean =
+        source.substring(cursor, cursor + URL_PREFIX_HTTPS.length).toLowerCase() === URL_PREFIX_HTTPS ||
+        source.substring(cursor, cursor + URL_PREFIX_HTTP.length).toLowerCase() === URL_PREFIX_HTTP;
+      if (isUrlStart) {
+        let end: number = cursor;
+        while (end < len) {
+          const next: string = source.charAt(end);
+          if (next === ' ' || next === '\t' || next === '\n' || next === '<' || next === '>') {
+            break;
+          }
+          end += 1;
         }
-        end += 1;
-      }
-      const raw: string = source.substring(cursor, end);
-      const trimmed: string = trimUrlTail(raw);
-      if (trimmed.length > URL_PREFIX_HTTP.length) {
-        flushPlain();
-        runs.push(new ChatInlineRun('link', trimmed, 0, trimmed));
-        plain += raw.substring(trimmed.length);
-        cursor = end;
-        continue;
+        const raw: string = source.substring(cursor, end);
+        const trimmed: string = trimUrlTail(raw);
+        if (trimmed.length > URL_PREFIX_HTTP.length) {
+          flushPlain(cursor);
+          runs.push(new ChatInlineRun('link', trimmed, 0, trimmed));
+          if (trimmed.length < raw.length) {
+            plainParts.push(raw.substring(trimmed.length));
+          }
+          cursor = end;
+          plainStart = cursor;
+          continue;
+        }
       }
     }
 
-    const previous: string = source.charAt(cursor - 1);
-    if (previous !== '.' && isFileLinkBoundary(previous) && /[A-Za-z0-9_.@+\u4e00-\u9fff]/.test(ch)) {
-      const match: RegExpExecArray | null = FILE_PATH_START.exec(source.substring(cursor));
-      if (match !== null && isFileLinkBoundary(source.charAt(cursor + match[0].length))) {
-        flushPlain();
-        runs.push(new ChatInlineRun('file', match[0], 0, chatWorkspaceFilePath(match[0])));
-        cursor += match[0].length;
-        continue;
+    if (hasSlash) {
+      const previous: string = cursor > 0 ? source.charAt(cursor - 1) : '';
+      if (previous !== '.' && isFileLinkBoundary(previous) && isFilePathLeadChar(source.charCodeAt(cursor))) {
+        const match: RegExpExecArray | null = execStickyAt(FILE_PATH_START_Y, source, cursor);
+        if (match !== null && isFileLinkBoundary(source.charAt(cursor + match[0].length))) {
+          flushPlain(cursor);
+          runs.push(new ChatInlineRun('file', match[0], 0, chatWorkspaceFilePath(match[0])));
+          cursor += match[0].length;
+          plainStart = cursor;
+          continue;
+        }
       }
     }
-    plain += ch;
     cursor += 1;
   }
-  flushPlain();
+  flushPlain(len);
   return runs;
 }
 
@@ -1334,14 +1395,14 @@ function expandProseLineBreaks(text: string): string {
       }
     }
     if (ch === '<') {
-      const anchor: RegExpExecArray | null = HTML_ANCHOR.exec(text.substring(cursor));
+      const anchor: RegExpExecArray | null = execStickyAt(HTML_ANCHOR_Y, text, cursor);
       if (anchor !== null) {
         chunks.push(text.substring(pending, cursor), anchor[0].replace(/\r?\n/g, ' '));
         cursor += anchor[0].length;
         pending = cursor;
         continue;
       }
-      const br: RegExpExecArray | null = BREAK_TAG.exec(text.substring(cursor));
+      const br: RegExpExecArray | null = execStickyAt(BREAK_TAG_Y, text, cursor);
       if (br !== null) {
         chunks.push(text.substring(pending, cursor), '\n');
         cursor += br[0].length;
@@ -1381,18 +1442,35 @@ export function buildChatTextLines(text: string, keyPrefix: string): ChatTextLin
     return lines;
   }
   const rawLines: string[] = expandProseLineBreaks(text).split('\n');
-  for (let i = 0; i < rawLines.length; i++) {
+  parseRawLinesRange(rawLines, 0, keyPrefix, lines);
+  return lines;
+}
+
+function parseRawLinesRange(
+  rawLines: string[],
+  startRawIdx: number,
+  keyPrefix: string,
+  outLines: ChatTextLine[],
+  rawEnds?: number[]
+): void {
+  for (let i = startRawIdx; i < rawLines.length; i++) {
     const line: ChatProseLine = readProseLine(rawLines[i]);
     const trimmed: string = line.text;
     const lineKey: string = `${keyPrefix}-ln-${i}`;
     if (trimmed.length === 0) {
-      lines.push(new ChatTextLine(lineKey, [], '', true, line.quoteDepth));
+      outLines.push(new ChatTextLine(lineKey, [], '', true, line.quoteDepth));
+      if (rawEnds !== undefined) {
+        rawEnds.push(i + 1);
+      }
       continue;
     }
     const level: number = headingLevelOf(trimmed);
     if (level > 0) {
       const heading: string = trimmed.substring(level).trim().replace(/[ \t]+#+$/, '');
-      lines.push(new ChatTextLine(lineKey, parseInlineRuns(heading), '', false, line.quoteDepth, level));
+      outLines.push(new ChatTextLine(lineKey, parseInlineRuns(heading), '', false, line.quoteDepth, level));
+      if (rawEnds !== undefined) {
+        rawEnds.push(i + 1);
+      }
       continue;
     }
     let marker: string = listMarkerOf(trimmed);
@@ -1401,7 +1479,10 @@ export function buildChatTextLines(text: string, keyPrefix: string): ChatTextLin
       const next: ChatProseLine = readProseLine(rawLines[i + 1]);
       if (next.quoteDepth === line.quoteDepth && /^(?:={3,}|-{3,})$/.test(next.text)) {
         const setextLevel: number = next.text.startsWith('=') ? 1 : 2;
-        lines.push(new ChatTextLine(lineKey, parseInlineRuns(trimmed), '', false, line.quoteDepth, setextLevel));
+        outLines.push(new ChatTextLine(lineKey, parseInlineRuns(trimmed), '', false, line.quoteDepth, setextLevel));
+        if (rawEnds !== undefined) {
+          rawEnds.push(i + 2);
+        }
         i += 1;
         continue;
       }
@@ -1412,9 +1493,247 @@ export function buildChatTextLines(text: string, keyPrefix: string): ChatTextLin
       marker = task[1] === ' ' ? '\u2610' : '\u2611';
       body = body.substring(task[0].length);
     }
-    lines.push(new ChatTextLine(lineKey, parseInlineRuns(body), marker, false, line.quoteDepth));
+    outLines.push(new ChatTextLine(lineKey, parseInlineRuns(body), marker, false, line.quoteDepth));
+    if (rawEnds !== undefined) {
+      rawEnds.push(i + 1);
+    }
   }
-  return lines;
+}
+
+export class ChatSegmentLineCache {
+  readonly content: string;
+  readonly rawLines: string[];
+  readonly rawEnds: number[];
+  readonly lines: ChatTextLine[];
+
+  constructor(content: string, rawLines: string[], rawEnds: number[], lines: ChatTextLine[]) {
+    this.content = content;
+    this.rawLines = rawLines;
+    this.rawEnds = rawEnds;
+    this.lines = lines;
+  }
+}
+
+function buildSegmentLineCache(
+  content: string,
+  linePrefix: string,
+  previous?: ChatSegmentLineCache
+): ChatSegmentLineCache {
+  if (content.length === 0) {
+    return new ChatSegmentLineCache('', [], [], []);
+  }
+  if (previous !== undefined && previous.content === content) {
+    return previous;
+  }
+  const rawLines: string[] = expandProseLineBreaks(content).split('\n');
+  const outLines: ChatTextLine[] = [];
+  const rawEnds: number[] = [];
+  let startRawIdx: number = 0;
+  if (previous !== undefined && previous.rawLines.length > 0) {
+    const maxCheck: number = Math.min(previous.rawLines.length, rawLines.length);
+    let commonRaw: number = 0;
+    while (commonRaw < maxCheck && previous.rawLines[commonRaw] === rawLines[commonRaw]) {
+      commonRaw += 1;
+    }
+    // Keep at least one trailing raw line un-frozen so Setext heading lookahead on line i+1 stays exact.
+    const safeRawBound: number = commonRaw - 1;
+    for (let k = 0; k < previous.lines.length; k++) {
+      const endIdx: number = previous.rawEnds[k];
+      if (endIdx <= safeRawBound) {
+        outLines.push(previous.lines[k]);
+        rawEnds.push(endIdx);
+        startRawIdx = endIdx;
+      } else {
+        break;
+      }
+    }
+  }
+  parseRawLinesRange(rawLines, startRawIdx, linePrefix, outLines, rawEnds);
+  return new ChatSegmentLineCache(content, rawLines, rawEnds, outLines);
+}
+
+export class ChatMarkdownDocument {
+  readonly text: string;
+  readonly keyPrefix: string;
+  readonly segments: ChatTextSegment[];
+  readonly segmentLines: ChatTextLine[][];
+  readonly lineCaches: (ChatSegmentLineCache | undefined)[];
+  readonly closedPrefixEnd: number;
+  readonly closedSegmentCount: number;
+  readonly openFence?: ChatCodeFence;
+  readonly openFenceScanCursor: number;
+
+  constructor(
+    text: string,
+    keyPrefix: string,
+    segments: ChatTextSegment[],
+    segmentLines: ChatTextLine[][],
+    lineCaches: (ChatSegmentLineCache | undefined)[],
+    closedPrefixEnd: number,
+    closedSegmentCount: number,
+    openFence: ChatCodeFence | undefined = undefined,
+    openFenceScanCursor: number = 0
+  ) {
+    this.text = text;
+    this.keyPrefix = keyPrefix;
+    this.segments = segments;
+    this.segmentLines = segmentLines;
+    this.lineCaches = lineCaches;
+    this.closedPrefixEnd = closedPrefixEnd;
+    this.closedSegmentCount = closedSegmentCount;
+    this.openFence = openFence;
+    this.openFenceScanCursor = openFenceScanCursor;
+  }
+}
+
+export function parseChatMarkdownIncremental(
+  text: string,
+  keyPrefix: string,
+  previous?: ChatMarkdownDocument
+): ChatMarkdownDocument {
+  if (previous !== undefined && previous.text === text && previous.keyPrefix === keyPrefix) {
+    return previous;
+  }
+  if (text.length === 0) {
+    return new ChatMarkdownDocument('', keyPrefix, [], [], [], 0, 0, undefined, 0);
+  }
+
+  const isAppend: boolean = previous !== undefined &&
+    previous.keyPrefix === keyPrefix &&
+    text.length > previous.text.length &&
+    text.startsWith(previous.text);
+
+  const segments: ChatTextSegment[] = [];
+  const segmentLines: ChatTextLine[][] = [];
+  const lineCaches: (ChatSegmentLineCache | undefined)[] = [];
+  let closedPrefixEnd: number = 0;
+  let closedSegmentCount: number = 0;
+  let cursor: number = 0;
+  let proseStart: number = 0;
+  let openingFence: ChatCodeFence | undefined = undefined;
+
+  if (isAppend && previous !== undefined) {
+    for (let i = 0; i < previous.closedSegmentCount; i++) {
+      segments.push(previous.segments[i]);
+      segmentLines.push(previous.segmentLines[i]);
+      lineCaches.push(previous.lineCaches[i]);
+    }
+    closedPrefixEnd = previous.closedPrefixEnd;
+    closedSegmentCount = previous.closedSegmentCount;
+    proseStart = closedPrefixEnd;
+    if (previous.openFence !== undefined) {
+      openingFence = previous.openFence;
+      cursor = previous.openFenceScanCursor;
+    } else {
+      cursor = closedPrefixEnd;
+    }
+  }
+
+  const pushProseSegments = (prose: string): void => {
+    const startIdx: number = segments.length;
+    const parsed: ChatTextSegment[] = splitDisplayMathAndTables(prose, startIdx);
+    for (let i = 0; i < parsed.length; i++) {
+      const seg: ChatTextSegment = parsed[i];
+      const segIdx: number = segments.length;
+      segments.push(seg);
+      if (seg.kind === 'text') {
+        const linePrefix: string = keyPrefix.length > 0 ? `${keyPrefix}-${seg.key}` : seg.key;
+        const prevCache: ChatSegmentLineCache | undefined =
+          isAppend && previous !== undefined && segIdx < previous.lineCaches.length &&
+          previous.segments[segIdx]?.kind === 'text' && previous.segments[segIdx]?.key === seg.key
+            ? previous.lineCaches[segIdx]
+            : undefined;
+        const nextCache: ChatSegmentLineCache = buildSegmentLineCache(seg.content, linePrefix, prevCache);
+        lineCaches.push(nextCache);
+        segmentLines.push(nextCache.lines);
+      } else {
+        lineCaches.push(undefined);
+        segmentLines.push([]);
+      }
+    }
+  };
+
+  let openFenceScanCursor: number = 0;
+  const hasFenceAhead: boolean = openingFence !== undefined ||
+    text.indexOf('```', cursor) >= 0 || text.indexOf('~~~', cursor) >= 0;
+
+  if (hasFenceAhead) {
+    while (cursor < text.length) {
+      const fence: ChatCodeFence | undefined = readChatFenceAt(text, cursor);
+      if (fence !== undefined) {
+        if (openingFence === undefined) {
+          pushProseSegments(text.substring(proseStart, cursor));
+          if (fence.end > 0 && text.charAt(fence.end - 1) === '\n') {
+            // Only freeze before an opening fence once its header line has terminated with '\n',
+            // otherwise a subsequent chunk may still append characters to the language identifier.
+            closedPrefixEnd = cursor;
+            closedSegmentCount = segments.length;
+          }
+          openingFence = fence;
+        } else if (fence.marker.startsWith(openingFence.marker) && fence.language.length === 0) {
+          segments.push(new ChatTextSegment('code', text.substring(openingFence.end, cursor), openingFence.language,
+            `code-${segments.length}`));
+          lineCaches.push(undefined);
+          segmentLines.push([]);
+          openingFence = undefined;
+          proseStart = fence.end;
+          if (fence.end > 0 && text.charAt(fence.end - 1) === '\n') {
+            closedPrefixEnd = fence.end;
+            closedSegmentCount = segments.length;
+          }
+        }
+        cursor = fence.end;
+        continue;
+      }
+      const newline: number = text.indexOf('\n', cursor);
+      if (newline < 0) {
+        if (openingFence !== undefined) {
+          // Next append may complete this partial line into a closing fence, so resume scanning at this line's start.
+          openFenceScanCursor = cursor;
+        }
+        cursor = text.length;
+        break;
+      }
+      cursor = newline + 1;
+      if (openingFence !== undefined) {
+        openFenceScanCursor = cursor;
+      }
+    }
+  }
+
+  if (openingFence !== undefined) {
+    if (openFenceScanCursor < openingFence.end) {
+      openFenceScanCursor = openingFence.end;
+    }
+    const headerClosed: boolean = openingFence.end > 0 && text.charAt(openingFence.end - 1) === '\n';
+    segments.push(new ChatTextSegment('code', text.substring(openingFence.end), openingFence.language,
+      `code-${segments.length}`));
+    lineCaches.push(undefined);
+    segmentLines.push([]);
+    return new ChatMarkdownDocument(
+      text,
+      keyPrefix,
+      segments,
+      segmentLines,
+      lineCaches,
+      closedPrefixEnd,
+      closedSegmentCount,
+      headerClosed ? openingFence : undefined,
+      headerClosed ? openFenceScanCursor : closedPrefixEnd
+    );
+  }
+  pushProseSegments(text.substring(proseStart));
+  return new ChatMarkdownDocument(
+    text,
+    keyPrefix,
+    segments,
+    segmentLines,
+    lineCaches,
+    closedPrefixEnd,
+    closedSegmentCount,
+    undefined,
+    closedPrefixEnd
+  );
 }
 
 export function firstMeaningfulLine(text: string, limit: number): string {

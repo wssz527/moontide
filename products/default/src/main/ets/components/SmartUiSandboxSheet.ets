@@ -7,6 +7,7 @@ import {
   getBreakpointState,
   getKimiPalette,
   HapticFeedback,
+  isBlankSandboxUrl,
   KimiColorPalette,
   KimiRadius,
   KimiRadiusScale,
@@ -14,6 +15,9 @@ import {
   KimiTypography,
   MaterialGate,
   MaterialTier,
+  OFFLINE_SANDBOX_CSP,
+  sanitizeHtmlMarkup,
+  sanitizeSvgMarkup,
   scaleChromeFontSize,
   scaleFontSize,
   scaleLineHeight
@@ -26,8 +30,6 @@ type SandboxViewMode = 'preview' | 'source';
 const MIN_ZOOM_PERCENT: number = 50;
 const MAX_ZOOM_PERCENT: number = 200;
 const ZOOM_STEP_PERCENT: number = 25;
-const SANDBOX_STATIC_CSP: string =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none';";
 const SANDBOX_MERMAID_CSP: string =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline';";
 
@@ -41,38 +43,6 @@ function escapeHtmlText(raw: string): string {
 
 function safeJsonForInlineScript(raw: string): string {
   return JSON.stringify(raw).replace(/<\//g, '<\\/').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-}
-
-function sanitizeSvgMarkup(raw: string): string {
-  return raw
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '');
-}
-
-function sanitizeHtmlSnippet(raw: string): string {
-  const cleaned: string = raw
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .replace(/<meta\b[^>]*>/gi, '')
-    .replace(/<base\b[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(?:href|src|action|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, '');
-  const bodyMatch: RegExpExecArray | null = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(cleaned);
-  if (bodyMatch !== null) {
-    const styleBlocks: string[] = [];
-    const styleRegex: RegExp = /<style\b[^>]*>[\s\S]*?<\/style>/gi;
-    let m: RegExpExecArray | null = styleRegex.exec(cleaned);
-    while (m !== null) {
-      styleBlocks.push(m[0]);
-      m = styleRegex.exec(cleaned);
-    }
-    return `${styleBlocks.join('\n')}\n${bodyMatch[1]}`;
-  }
-  return cleaned;
 }
 
 function buildOfflineMermaidScript(): string {
@@ -419,12 +389,12 @@ function buildSandboxDocument(kind: string, source: string, isDark: boolean, zoo
 
   if (kind === 'svg') {
     const safeSvg: string = sanitizeSvgMarkup(source);
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_STATIC_CSP}"><style>${baseCss}</style></head><body><div id="viewport"><div id="stage">${safeSvg}</div></div></body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${OFFLINE_SANDBOX_CSP}"><style>${baseCss}</style></head><body><div id="viewport"><div id="stage">${safeSvg}</div></div></body></html>`;
   }
 
   if (kind === 'html') {
-    const safeHtml: string = sanitizeHtmlSnippet(source);
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_STATIC_CSP}"><style>${baseCss}</style></head><body><div id="viewport">${safeHtml}</div></body></html>`;
+    const safeHtml: string = sanitizeHtmlMarkup(source);
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${OFFLINE_SANDBOX_CSP}"><style>${baseCss}</style></head><body><div id="viewport">${safeHtml}</div></body></html>`;
   }
 
   if (kind === 'mermaid') {
@@ -434,12 +404,7 @@ function buildSandboxDocument(kind: string, source: string, isDark: boolean, zoo
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_MERMAID_CSP}"><style>${baseCss}</style></head><body><div id="viewport"><div id="stage"></div></div><script>${scriptBody}</script></body></html>`;
   }
 
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_STATIC_CSP}"><style>${baseCss}</style></head><body><div id="viewport"><pre>${escapeHtmlText(source)}</pre></div></body></html>`;
-}
-
-function isBlankSandboxUrl(rawUrl: string): boolean {
-  const normalized: string = rawUrl.trim().toLowerCase();
-  return normalized.length === 0 || normalized === 'about:blank';
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${OFFLINE_SANDBOX_CSP}"><style>${baseCss}</style></head><body><div id="viewport"><pre>${escapeHtmlText(source)}</pre></div></body></html>`;
 }
 
 @ComponentV2

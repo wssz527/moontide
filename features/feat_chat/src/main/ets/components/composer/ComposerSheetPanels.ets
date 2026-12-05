@@ -808,8 +808,13 @@ export struct ModelPickerList {
     return getKimiPalette(this.isDark);
   }
 
-  private sections(): ModelGroupSection[] {
+  @Computed
+  get computedSections(): ModelGroupSection[] {
     return buildModelSections(this.models, this.favoriteIds, this.query);
+  }
+
+  private sections(): ModelGroupSection[] {
+    return this.computedSections;
   }
 
   private activeModelId(): string {
@@ -819,7 +824,7 @@ export struct ModelPickerList {
   // Whole groups fill the budget in order; the group that does not fit is sliced and reports the real
   // total in its header, so the count never lies about what is hidden.
   private previewWithin(budget: number): ModelGroupSection[] {
-    const sections: ModelGroupSection[] = this.sections();
+    const sections: ModelGroupSection[] = this.computedSections;
     const picked: ModelGroupSection[] = [];
     let left: number = budget;
     for (let i: number = 0; i < sections.length && left > 0; i++) {
@@ -863,8 +868,9 @@ export struct ModelPickerList {
   // The favorites block keeps the first slot (M2 behavior); when the active model sits outside the
   // natural preview, one row of the budget is reserved for a window around it so the picker still
   // shows what is selected.
-  private visibleSections(): ModelGroupSection[] {
-    const sections: ModelGroupSection[] = this.sections();
+  @Computed
+  get computedVisibleSections(): ModelGroupSection[] {
+    const sections: ModelGroupSection[] = this.computedSections;
     if (this.showAll) {
       return sections;
     }
@@ -906,6 +912,10 @@ export struct ModelPickerList {
       left = 0;
     }
     return result;
+  }
+
+  private visibleSections(): ModelGroupSection[] {
+    return this.computedVisibleSections;
   }
 
   private indexOfModel(models: ModelOptionEntry[], modelId: string): number {

@@ -475,7 +475,15 @@ export struct FilesWorkbenchTab {
     }
   }
 
-  @Monitor('focus.activeWorkspaceTab')
+  @Monitor('focus.activeWorkspaceTab', 'refreshSeq')
+  onTabOrRefreshChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('refreshSeq')) {
+      this.onRefreshRequested();
+      return;
+    }
+    this.onTabChanged();
+  }
+
   onTabChanged(): void {
     if (this.focus.activeWorkspaceTab !== 'files') {
       return;
@@ -489,7 +497,6 @@ export struct FilesWorkbenchTab {
     }
   }
 
-  @Monitor('refreshSeq')
   onRefreshRequested(): void {
     if (this.focus.activeWorkspaceTab === 'files') {
       this.reloadAll();

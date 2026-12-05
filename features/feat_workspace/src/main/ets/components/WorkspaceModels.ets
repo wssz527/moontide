@@ -21,7 +21,9 @@ import {
   WsServerFrame,
   WsTaskListFrame,
   WsTaskOutputFrame,
-  WsTodoFrame
+  WsTodoFrame,
+  describeChannelReadiness,
+  matchesSourceHost
 } from '@kimi/core_network';
 import { KimiColorPalette } from '@kimi/core_design';
 
@@ -422,7 +424,7 @@ export class WorkspaceLiveSignals {
 }
 
 export function matchesWsSourceHost(sourceHostId: string | undefined, expectedHostId: string): boolean {
-  return sourceHostId === undefined || sourceHostId === expectedHostId;
+  return matchesSourceHost(sourceHostId, expectedHostId);
 }
 
 export function isSideChatVisibleItem(item: TurnItemState): boolean {
@@ -430,20 +432,7 @@ export function isSideChatVisibleItem(item: TurnItemState): boolean {
 }
 
 export function describeChannelReadinessReason(readiness: RealtimeChannelReadiness): string {
-  if (readiness.canWrite) {
-    return '';
-  }
-  const reason: string = readiness.reason !== undefined ? readiness.reason.trim() : '';
-  if (reason.length > 0 && !/^[A-Z0-9_.:/\-\s]+$/.test(reason)) {
-    return reason;
-  }
-  if (readiness.state === 'connecting') {
-    return '当前主机实时通道正在连接，请稍候再操作。';
-  }
-  if (readiness.state === 'unsupported') {
-    return '当前电脑版本暂不支持此实时操作。';
-  }
-  return '当前主机实时通道未就绪，恢复连接后可继续操作。';
+  return describeChannelReadiness(readiness);
 }
 
 export class WorkspaceWsBridge implements WsEventListener {

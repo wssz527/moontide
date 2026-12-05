@@ -137,6 +137,7 @@ const hooks = registerHooks({
 });
 
 const { LiveRemoteDataSource } = await import(new URL('datasource/LiveRemoteDataSource.ets', sourceRoot));
+const { filterSideChatVisibleTurns } = await import(new URL('models/ConversationModels.ets', sourceRoot));
 const { MockRemoteDataSource } = await import(new URL('datasource/MockRemoteDataSource.ets', sourceRoot));
 const { ConnectionHealthState, RemoteApiError, RemoteErrorCode } =
   await import(new URL('models/ProtocolEnvelope.ets', sourceRoot));
@@ -632,38 +633,6 @@ test('explicit host empty string selects the primary while undefined inherits fo
   await source.listPendingInteractions('session', '');
   assert.deepEqual(paths, ['/api/v1/hosts/remote/proxy/api/v1/sessions/session/interactions',
     '/api/v1/sessions/session/interactions']);
-});
-
-test('MCP create, draft test, begin and reset encode the 2.7.2 top-level schema', async (t) => {
-  const source = await connectLocal(t);
-  const wire = [];
-  respond = (request) => {
-    const path = request.url.replace(localOrigin, '');
-    const body = JSON.parse(request.body);
-    wire.push([path, body]);
-    return response(200, { code: 0, data: path.endsWith('/servers') ? [
-      { name: body.name, config: { transport: body.transport, command: body.command }, source: 'global', origin: '/mcp.json', mutable: true }
-    ] : {} });
-  };
-  const stdio = { transport: 'stdio', command: 'mcp-demo', args: ['--quiet'] };
-  const http = { transport: 'http', url: 'https://mcp.example.test' };
-  const sse = { transport: 'sse', url: 'https://mcp.example.test/sse' };
-  await source.createMcpServer({ name: 'runner', config: stdio }, '');
-  await source.testMcpServer({ server: { name: 'draft-stdio', config: stdio } }, '');
-  await source.testMcpServer({ server: { name: 'draft', config: http } }, '');
-  await source.testMcpServer({ server: { name: 'draft-sse', config: sse } }, '');
-  await source.testMcpServer({ name: 'runner' }, '');
-  await source.beginMcpAuth({ source: 'global', name: 'runner' }, '');
-  await source.resetMcpAuth({ source: 'plugin', serverName: 'runner', pluginId: 'example' }, '');
-  assert.deepEqual(wire, [
-    ['/api/v1/mcp/servers', { name: 'runner', ...stdio }],
-    ['/api/v1/mcp/servers:test', { server: { name: 'draft-stdio', ...stdio } }],
-    ['/api/v1/mcp/servers:test', { server: { name: 'draft', ...http } }],
-    ['/api/v1/mcp/servers:test', { server: { name: 'draft-sse', ...sse } }],
-    ['/api/v1/mcp/servers:test', { name: 'runner' }],
-    ['/api/v1/mcp/auth:begin', { source: 'global', name: 'runner' }],
-    ['/api/v1/mcp/auth:reset', { source: 'plugin', server_name: 'runner', plugin_id: 'example' }]
-  ]);
 });
 
 test('global search clamps page size and prompts encode paths without an empty file_id', async (t) => {
@@ -2269,7 +2238,7 @@ test('context inspection parses role groups, tool definitions, pagination and de
   assert.equal(await mock.closeAgent('sess-demo-harmony-shell', btw.agentId), true);
 });
 
-test('MCP edits use PUT with a path-owned name and optional cwd, grep, SSH copy and plugin calls preserve their contracts', async t => {
+test('MCP edits use PUT with a path-owned name and optional cwd, grep and SSH copy preserve their contracts', async t => {
   const source = await connectLocal(t);
   const calls = [];
   respond = request => {
@@ -2277,9 +2246,7 @@ test('MCP edits use PUT with a path-owned name and optional cwd, grep, SSH copy 
     const path = new URL(request.url).pathname;
     const data = path.endsWith('fs:grep') ? { files: [], files_scanned: 7, truncated: false, elapsed_ms: 14 }
       : path.endsWith('hosts:copy-providers') ? { providers: ['kimi', 'custom'] }
-      : path.endsWith('/marketplace') ? { entries: [{ id: 'listed' }] }
-      : path.endsWith('/plugins') ? request.method === 'GET' ? { plugins: [{ id: 'installed' }] } : { id: 'installed' }
-      : path.includes('/plugins/') ? undefined : [{ name: 'runner/test', config: { transport: 'stdio', command: 'runner' } }];
+      : [{ name: 'runner/test', config: { transport: 'stdio', command: 'runner' } }];
     return response(200, { code: 0, data });
   };
   const mcp = await source.updateMcpServer('runner/test', { name: 'ignored', config: { transport: 'stdio', command: 'runner' } },
@@ -2287,18 +2254,11 @@ test('MCP edits use PUT with a path-owned name and optional cwd, grep, SSH copy 
   assert.equal(mcp[0].config.command, 'runner');
   assert.equal((await source.grepSessionFiles('s/1', { pattern: 'import', regex: false, caseSensitive: true })).filesScanned, 7);
   assert.deepEqual(await source.copyProvidersToSshHost('build-host'), ['kimi', 'custom']);
-  assert.equal((await source.listPlugins())[0].id, 'installed');
-  assert.equal((await source.listPluginMarketplace())[0].id, 'listed');
-  assert.equal((await source.installPlugin({ marketplaceId: 'listed', expectedVersion: '1', expectedSha256: 'f'.repeat(64) })).id, 'installed');
-  assert.equal(await source.mutatePlugin('runner/test', 'disable'), true);
   assert.deepEqual(calls, [
     ['PUT', `${localOrigin}/api/v1/hosts/ssh/proxy/api/v1/mcp/servers/runner%2Ftest?cwd=%2Frepo%20folder`,
       { transport: 'stdio', command: 'runner' }],
     ['POST', `${localOrigin}/api/v1/sessions/s%2F1/fs:grep`, { pattern: 'import', regex: false, case_sensitive: true }],
-    ['POST', `${localOrigin}/api/v1/hosts:copy-providers`, { id: 'build-host' }],
-    ['GET', `${localOrigin}/api/v1/plugins`, undefined], ['GET', `${localOrigin}/api/v1/plugins/marketplace`, undefined],
-    ['POST', `${localOrigin}/api/v1/plugins`, { marketplace_id: 'listed', expected_version: '1', expected_sha256: 'f'.repeat(64) }],
-    ['POST', `${localOrigin}/api/v1/plugins/runner%2Ftest:disable`, {}]
+    ['POST', `${localOrigin}/api/v1/hosts:copy-providers`, { id: 'build-host' }]
   ]);
 });
 
@@ -2533,13 +2493,13 @@ test('side-chat history drops content through the latest fork boundary while raw
     return response(200, { code: 0, data: { turns, has_more: true } });
   };
   const full = await source.listAgentTurns('side', 'btw', undefined, undefined, '');
-  const visible = await source.listSideChatVisibleTurns('side', 'btw', undefined, undefined, '');
-  assert.equal(visible.hasMore, true);
-  assert.deepEqual(visible.turns.map(turn => turn.items.map(item => item.itemId)), [['compact']]);
+  const visible = filterSideChatVisibleTurns(full.turns);
+  assert.equal(full.hasMore, true);
+  assert.deepEqual(visible.map(turn => turn.items.map(item => item.itemId)), [['compact']]);
   assert.deepEqual(full.turns.map(turn => turn.items.map(item => item.itemId)),
     [['fork'], ['parent-compact', 'fork2', 'compact']]);
   assert.deepEqual([full.turns[0].items[0].forkSource, full.turns[0].items[0].forkedFromAgentId], ['btw', 'original']);
-  assert.equal(visible.turns[0].items[0].systemKind, 'compaction');
+  assert.equal(visible[0].items[0].systemKind, 'compaction');
   for (const [fields, id] of [[{ source: 'fork', forkedFrom: { agentId: 'camel' } }, 'camel'],
     [{ forkSource: 'fork', forkedFromAgentId: 'legacy' }, 'legacy']]) {
     const item = decodeTurnItemState({ type: 'system', kind: 'fork_boundary', ...fields });
@@ -3617,36 +3577,6 @@ for (const [version, route, probeMeta] of [['2.4.1', 'v2', true], ['2.4.1', 'v2'
   });
 }
 
-test('legacy MCP create and draft test encode camelCase fields with the documented runtime_id exception', async (t) => {
-  const source = await connectLocal(t);
-  const calls = [];
-  respond = (request) => {
-    const path = request.url.replace(localOrigin, '');
-    if (path.endsWith('/meta')) {
-      return response(200, { code: 0, data: { server_version: '2.4.1', capabilities: { websocket: false } } });
-    }
-    assert.equal(request.method, 'POST');
-    calls.push([path, JSON.parse(request.body)]);
-    const body = JSON.parse(request.body);
-    const data = path.endsWith('servers:test') ? { success: true, output: 'connected' } :
-      [{ name: body.name, config: { transport: body.transport, command: body.command }, source: 'global', origin: '/mcp.json', mutable: true }];
-    return response(200, { code: 0, data });
-  };
-  await source.refreshMeta('');
-  await source.createMcpServer({ name: 'runner', config: {
-    transport: 'stdio', command: 'runner', runtimeId: 'runtime', startupTimeoutMs: 5000, disabledTools: ['write']
-  } });
-  assert.equal((await source.testMcpServer({ server: { name: 'service', config: {
-    transport: 'http', url: 'https://mcp.example.test', bearerTokenEnvVar: 'TOKEN', toolTimeoutMs: 7000, enabledTools: []
-  } } })).success, true);
-  assert.deepEqual(calls, [
-    ['/api/v2/mcp/servers', { name: 'runner', transport: 'stdio', command: 'runner', runtime_id: 'runtime',
-      startupTimeoutMs: 5000, disabledTools: ['write'] }],
-    ['/api/v2/mcp/servers:test', { server: { name: 'service', transport: 'http', url: 'https://mcp.example.test',
-      bearerTokenEnvVar: 'TOKEN', toolTimeoutMs: 7000, enabledTools: [] } }]
-  ]);
-});
-
 test('queued MCP writes read the result of the preceding replacement and abort when their target changes', async (t) => {
   const source = await connectLocal(t);
   const path = '/api/v1/mcp/servers';
@@ -3755,4 +3685,523 @@ test('retained subscriptions skip cleanup after a device round trip or same-devi
   account = 'another-account';
   await existing.release();
   assert.equal(restored.commands.filter(({ type }) => type === 'unsubscribe').length, 0);
+});
+
+test('listPendingInteractions decodes status-less OpenAPI payloads and maps route 404 to unsupported', async (t) => {
+  const source = await connectLocal(t);
+  getWorkspaceFocusStore().selectSession('workspace', 'Workspace', 'session', 'Session');
+  const approval = {
+    interaction_id: 'approval-no-status',
+    session_id: 'session',
+    agent_id: 'main',
+    created_at: '2026-12-03T00:00:00Z',
+    kind: 'approval',
+    request: { tool_name: 'Bash', action: 'npm test', expires_at: '2026-12-04T00:00:00Z' }
+  };
+  const question = {
+    interaction_id: 'question-no-status',
+    session_id: 'session',
+    agent_id: 'sub-1',
+    created_at: '2026-12-03T00:00:00Z',
+    kind: 'question',
+    request: {
+      questions: [{ id: 'q1', question: '继续？', options: [{ id: 'yes', label: '是' }, { id: 'no', label: '否' }] }]
+    }
+  };
+  const future = {
+    interaction_id: 'future-no-status',
+    session_id: 'session',
+    agent_id: 'main',
+    created_at: '2026-12-03T00:00:00Z',
+    kind: 'future',
+    request: {}
+  };
+  respond = () => response(200, {
+    code: 0,
+    data: {
+      items: [approval, question, future, { ...approval, status: null }, { ...approval, status: 'future' }]
+    }
+  });
+  const interactions = await source.listPendingInteractions('session');
+  assert.deepEqual(interactions.map((item) => [item.interactionId, item.status, item.kind, item.isSupported, item.agentId]), [
+    ['approval-no-status', 'pending', 'approval', true, 'main'],
+    ['question-no-status', 'pending', 'question', true, 'sub-1'],
+    ['future-no-status', 'pending', 'unknown', false, 'main']
+  ]);
+  assert.equal(decodeWsServerFrame(JSON.stringify({ type: 'interaction', ...approval })), undefined);
+  respond = () => response(200, { code: 40401, msg: 'session not found', data: null });
+  assert.deepEqual(await source.listPendingInteractions('session'), []);
+  respond = () => response(404, { code: 404, msg: 'route not found' });
+  await assert.rejects(source.listPendingInteractions('session'), { bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED });
+});
+
+const desktopOpenApi = JSON.parse(readFileSync(new URL('../../../DOCS/samples/desktop-openapi.json', import.meta.url)));
+const desktopAsyncApi = JSON.parse(readFileSync(new URL('../../../DOCS/samples/desktop-asyncapi.json', import.meta.url)));
+
+function getSuccessSchema(path) {
+  return desktopOpenApi.paths[path].get.responses['200'].content['application/json'].schema.oneOf
+    .find((branch) => branch.properties.code.enum.includes(0));
+}
+
+function requiredSchemaSample(schema, choices = new Map(), field = '', index = 0) {
+  const branches = schema.oneOf ?? schema.anyOf;
+  if (branches) return requiredSchemaSample(branches[choices.get(schema) ?? 0], choices, field, index);
+  if ('const' in schema) return schema.const;
+  if (schema.enum) return schema.enum[0];
+  if (schema.type === 'object') {
+    return Object.fromEntries((schema.required ?? []).map((key) =>
+      [key, requiredSchemaSample(schema.properties[key], choices, key, index)]));
+  }
+  if (schema.type === 'array') {
+    const count = Math.max(1, schema.minItems ?? 0);
+    return Array.from({ length: count }, (_, i) => requiredSchemaSample(schema.items, choices, field, i));
+  }
+  if (field.endsWith('_at')) return '2026-12-02T00:00:00Z';
+  if (schema.type === 'boolean') return false;
+  if (schema.type === 'integer' || schema.type === 'number') return Math.max(1, schema.minimum ?? 1);
+  if (schema.type === 'string') {
+    const value = field === 'workspace_id' ? 'wd_sample_0123456789ab' : `${field || 'sample'}-${index}`;
+    assert.ok(!schema.pattern || new RegExp(schema.pattern).test(value), `sample for ${field} violates ${schema.pattern}`);
+    return value.padEnd(schema.minLength ?? 0, 'x');
+  }
+  assert.deepEqual(schema, {}, `unsupported sample schema for ${field}`);
+  return null;
+}
+
+const sessionsPath = '/api/v1/sessions';
+const sessionPath = `${sessionsPath}/{session_id}`;
+
+function serveSchemaResponse(route, envelope) {
+  respond = ({ method, url }) => {
+    assert.equal(method, 'GET');
+    assert.equal(new URL(url).pathname, `/dev${route}`);
+    return response(200, envelope);
+  };
+}
+
+test('OpenAPI GET /interactions decodes both required-only interaction kinds as pending', async (t) => {
+  const source = await connectLocal(t);
+  const schema = getSuccessSchema(`${sessionPath}/interactions`);
+  const items = schema.properties.data.properties.items.items;
+  for (const [index, kind] of ['approval', 'question'].entries()) {
+    const sample = requiredSchemaSample(schema, new Map([[items, index]]));
+    const [wire] = sample.data.items;
+    assert.equal('status' in wire, false);
+    serveSchemaResponse(`${sessionsPath}/${wire.session_id}/interactions`, sample);
+    const [actual, unexpected] = await source.listPendingInteractions(wire.session_id, '');
+    assert.equal(unexpected, undefined);
+    assert.equal(actual.interactionId, wire.interaction_id);
+    assert.equal(actual.kind, kind);
+    assert.equal(actual.status, 'pending');
+    assert.equal(actual.createdAt, wire.created_at);
+    assert.equal(actual.isSupported, true);
+    if (kind === 'approval') {
+      assert.equal(actual.approvalRequest.expiresAt, wire.request.expires_at);
+    } else {
+      assert.equal(actual.questionRequest.questions[0].options.length, wire.request.questions[0].options.length);
+    }
+  }
+});
+
+test('OpenAPI GET /sessions decodes required-only flat, grouped and ID projection pages', async (t) => {
+  const source = await connectLocal(t);
+  const schema = getSuccessSchema(sessionsPath);
+  const data = schema.properties.data;
+  for (const [index, view] of ['flat', 'by_workspace'].entries()) {
+    const rowSchema = data.anyOf[index].properties.items?.items ??
+      data.anyOf[index].properties.groups.items.properties.sessions.items;
+    for (const [projection, expectedReport] of [[0, true], [1, false]]) {
+      const sample = requiredSchemaSample(schema, new Map([[data, index], [rowSchema, projection]]));
+      const item = sample.data.items?.[0] ?? sample.data.groups[0].sessions[0];
+      serveSchemaResponse(sessionsPath, sample);
+      const page = await source.listSessions({ view });
+      assert.equal(page.items.length, 1);
+      assert.equal(page.items[0].id, item.id);
+      assert.equal(page.items[0].pendingInteraction, 'none');
+      assert.equal(page.items[0].pendingInteractionReported, expectedReport);
+      assert.equal(page.total, sample.data.total);
+      assert.equal(page.hasMore, sample.data.has_more);
+      if (view === 'by_workspace') assert.equal(page.groups[0].workspaceId, sample.data.groups[0].workspace_id);
+    }
+  }
+});
+
+test('OpenAPI GET /sessions/{id} decodes a required-only session', async (t) => {
+  const source = await connectLocal(t);
+  const sample = requiredSchemaSample(getSuccessSchema(sessionPath));
+  const wire = sample.data;
+  serveSchemaResponse(`${sessionsPath}/${wire.id}`, sample);
+  const session = await source.getSession(wire.id);
+  assert.equal(session.id, wire.id);
+  assert.equal(session.workspaceId, wire.workspace_id);
+  assert.equal(session.cwd, wire.cwd);
+  assert.equal(session.updatedAt, wire.updated_at);
+  assert.equal(session.activity, wire.activity);
+  assert.equal(session.pendingInteractionReported, true);
+});
+
+test('OpenAPI GET /prompts decodes required-only active and queued prompts, including a nullable active slot', async (t) => {
+  const source = await connectLocal(t);
+  const sample = requiredSchemaSample(getSuccessSchema(`${sessionPath}/prompts`));
+  const path = `${sessionsPath}/session/prompts`;
+  serveSchemaResponse(path, sample);
+  const snapshot = await source.listPrompts('session', '');
+  assert.equal(snapshot.active.promptId, sample.data.active.prompt_id);
+  assert.equal(snapshot.active.content[0].text, sample.data.active.content[0].text);
+  assert.equal(snapshot.queued.length, 1);
+  assert.equal(snapshot.queued[0].promptId, sample.data.queued[0].prompt_id);
+  const activeSchema = getSuccessSchema(`${sessionPath}/prompts`).properties.data.properties.active;
+  assert.equal(activeSchema.nullable, true);
+  sample.data.active = null;
+  serveSchemaResponse(path, sample);
+  assert.equal((await source.listPrompts('session', '')).active, undefined);
+});
+
+test('OpenAPI GET /agents/{id}/turns decodes a required-only history page', async (t) => {
+  const source = await connectLocal(t);
+  const sample = requiredSchemaSample(getSuccessSchema(`${sessionPath}/agents/{agent_id}/turns`));
+  const [wire] = sample.data.turns;
+  serveSchemaResponse(`${sessionsPath}/session/agents/main/turns`, sample);
+  const page = await source.listAgentTurns('session', 'main', undefined, undefined, '');
+  assert.equal(page.hasMore, sample.data.has_more);
+  assert.equal(page.turns.length, 1);
+  assert.equal(page.turns[0].turnId, wire.turn_id);
+  assert.equal(page.turns[0].ordinal, wire.ordinal);
+  assert.equal(page.turns[0].status, wire.status);
+  assert.equal(page.turns[0].steps.length, wire.steps.length);
+  assert.equal(page.turns[0].items.length, wire.items.length);
+});
+
+const desktopMessages = desktopAsyncApi.components.messages;
+const decodeWireFrame = (frame) => decodeWsServerFrame(JSON.stringify(frame));
+
+test('AsyncAPI interaction frames decode both required-only pending variants', () => {
+  const schema = desktopMessages.interaction.payload;
+  for (const variant of schema.oneOf) {
+    const sample = requiredSchemaSample(variant);
+    const frame = decodeWireFrame(sample);
+    assert.equal(frame.type, 'interaction');
+    assert.equal(frame.interaction.interactionId, sample.interaction_id);
+    assert.equal(frame.interaction.kind, sample.kind);
+    assert.equal(frame.interaction.status, 'pending');
+    assert.equal(frame.interaction.isSupported, true);
+  }
+});
+
+test('AsyncAPI session frames decode required-only session snapshots', () => {
+  const schema = desktopMessages.session_event.payload.oneOf.find((branch) => branch.properties.type.const === 'session');
+  const sample = requiredSchemaSample(schema);
+  const frame = decodeWireFrame(sample);
+  assert.equal(frame.type, 'session');
+  assert.equal(frame.change, sample.change);
+  assert.equal(frame.eventCreatedAt, sample.event_created_at);
+  assert.equal(frame.session.id, sample.session.id);
+  assert.equal(frame.session.pendingInteraction, 'none');
+  assert.equal(frame.session.pendingInteractionReported, true);
+});
+
+test('AsyncAPI task.list decodes required-only tasks and skips an invalid sibling', () => {
+  const sample = requiredSchemaSample(desktopMessages.task_list.payload);
+  const [wire] = sample.tasks;
+  const frame = decodeWireFrame(sample);
+  assert.equal(frame.type, 'task.list');
+  assert.equal(frame.tasks.length, 1);
+  assert.equal(frame.tasks[0].taskId, wire.task_id);
+  assert.equal(frame.tasks[0].status, wire.status);
+  assert.equal(frame.tasks[0].detached, wire.detached);
+  assert.deepEqual(decodeWireFrame({ ...sample, tasks: [{ status: 'running' }, wire, null] }).tasks, frame.tasks);
+  assert.equal(decodeWireFrame({ ...sample, tasks: [{}] }), undefined);
+  assert.deepEqual(decodeWireFrame({ ...sample, tasks: [] }).tasks, []);
+});
+
+test('AsyncAPI task, agent and turn.started frames decode required-only state', () => {
+  const task = requiredSchemaSample(desktopMessages.task.payload);
+  const taskFrame = decodeWireFrame(task);
+  assert.equal(taskFrame.type, 'task');
+  assert.equal(taskFrame.task.taskId, task.task_id);
+  assert.equal(taskFrame.task.kind, task.kind);
+  const agent = requiredSchemaSample(desktopMessages.agent.payload);
+  const agentFrame = decodeWireFrame(agent);
+  assert.equal(agentFrame.type, 'agent');
+  assert.equal(agentFrame.status, agent.status);
+  assert.equal(agentFrame.compacting, agent.compacting);
+  assert.equal(agentFrame.planMode, agent.plan_mode);
+  const started = requiredSchemaSample(desktopMessages.turn.payload);
+  const startedFrame = decodeWireFrame(started);
+  assert.equal(startedFrame.type, 'turn.started');
+  assert.equal(startedFrame.turn.turnId, started.turn.turn_id);
+  assert.equal(startedFrame.turn.status, started.turn.status);
+  assert.equal(startedFrame.turn.steps.length, started.turn.steps.length);
+});
+
+test('AsyncAPI ended question answers retain wire primitives alongside structured answers', () => {
+  const schema = desktopMessages.interaction.payload.oneOf.find((branch) => branch.properties.kind.const === 'question');
+  const answerSchema = schema.properties.response.properties.answers.additionalProperties;
+  const text = requiredSchemaSample(answerSchema);
+  const flag = requiredSchemaSample(answerSchema, new Map([[answerSchema, 1]]));
+  assert.equal(typeof text, 'string');
+  assert.equal(flag, true);
+  const answers = { 'Selected text': text, 'Confirmed': flag, legacy: { kind: 'single', option_id: 'first' } };
+  const frame = decodeWireFrame({ ...requiredSchemaSample(schema), status: 'ended', outcome: 'answered',
+    response: { answers: { ...answers, invalid: false } } });
+  assert.deepEqual(frame.interaction.questionResponse.answers, {
+    ...answers, legacy: { kind: 'single', optionId: 'first' }
+  });
+});
+
+test('interaction timestamps accept numeric milliseconds and retain ISO strings', () => {
+  const schema = desktopMessages.interaction.payload.oneOf.find((branch) => branch.properties.kind.const === 'approval');
+  const approval = requiredSchemaSample(schema);
+  const createdAt = '2026-12-02T00:00:00.000Z';
+  const expiresAt = '2026-12-03T00:00:00.000Z';
+  for (const convert of [Date.parse, (value) => value]) {
+    const frame = decodeWireFrame({ ...approval, created_at: convert(createdAt),
+      request: { ...approval.request, expires_at: convert(expiresAt) } });
+    assert.equal(frame.interaction.createdAt, createdAt);
+    assert.equal(frame.interaction.approvalRequest.expiresAt, expiresAt);
+  }
+});
+
+test('GET /sessions serializes desktop query arrays as repeated parameters', async (t) => {
+  const source = await connectLocal(t);
+  const parameters = desktopOpenApi.paths[sessionsPath].get.parameters;
+  for (const key of ['workspace_id', 'activity']) {
+    assert.ok(parameters.find((entry) => entry.name === key).schema.anyOf.some((branch) => branch.type === 'array'));
+  }
+  const query = { workspaceId: 'first', workspaceIds: ['first', 'second'], activity: ['idle', 'turn'] };
+  respond = ({ url }) => {
+    const params = new URL(url).searchParams;
+    assert.deepEqual(params.getAll('workspace_id'), ['first', 'second']);
+    assert.deepEqual(params.getAll('activity'), ['idle', 'turn']);
+    assert.equal(params.has('workspace_ids'), false);
+    return response(200, requiredSchemaSample(getSuccessSchema(sessionsPath)));
+  };
+  await source.listSessions(query);
+});
+
+test('GET /prompts distinguishes session-not-found, modern route 404 and a legacy route without GET', async (t) => {
+  const source = await connectLocal(t);
+  const path = `${sessionPath}/prompts`;
+  const schema = desktopOpenApi.paths[path].get.responses['200'].content['application/json'].schema;
+  const notFound = requiredSchemaSample(schema.oneOf.find((branch) => branch.properties.code.enum.includes(40401)));
+  for (const status of [200, 404]) {
+    respond = () => response(status, notFound);
+    assert.deepEqual(await source.listPrompts('session', ''), { active: undefined, queued: [] });
+  }
+  const routeNotFound = () => response(404, { message: 'route not found', request_id: 'missing-route' });
+  respond = routeNotFound;
+  await assert.rejects(source.listPrompts('session', ''), {
+    httpStatus: 404, bizCode: RemoteErrorCode.CAPABILITY_UNSUPPORTED, requestId: 'missing-route'
+  });
+  respond = () => response(404, { code: RemoteErrorCode.HOST_NOT_FOUND });
+  await assert.rejects(source.listPrompts('session', ''), { httpStatus: 404, bizCode: RemoteErrorCode.HOST_NOT_FOUND });
+  respond = () => response(200, { code: 0, data: { server_version: '2.4.1' } });
+  await source.refreshMeta('');
+  respond = routeNotFound;
+  assert.deepEqual(await source.listPrompts('session', ''), { active: undefined, queued: [] });
+});
+
+test('a complete session frame wins over stale pending state without suppressing later work updates', async (t) => {
+  const sample = requiredSchemaSample(getSuccessSchema(sessionPath));
+  const wire = sample.data;
+  const source = await connectReadyLocal(t, wire.id);
+  const updatePending = (status, time) => receiveFrame({ type: 'event.session.work_changed', session_id: wire.id,
+    pending_interaction: status, event_created_at: time });
+  updatePending('question', '2026-12-02T00:01:00Z');
+  receiveFrame({ type: 'session', change: 'updated', event_created_at: '2026-12-02T00:02:00Z',
+    session: { ...wire, updated_at: '2026-12-02T00:02:00Z' } });
+  const page = requiredSchemaSample(getSuccessSchema(sessionsPath));
+  page.data.items = [{ ...wire, pending_interaction: 'approval' }];
+  serveSchemaResponse(sessionsPath, page);
+  const cleared = await source.listSessions();
+  assert.equal(cleared.items[0].pendingInteraction, 'none');
+  assert.equal(cleared.items[0].pendingInteractionReported, true);
+  updatePending('question', '2026-12-02T00:03:00Z');
+  assert.equal((await source.listSessions()).items[0].pendingInteraction, 'question');
+});
+
+for (const [name, path, payload, first, second, readValue, expected] of [
+  ['listPendingInteractions', `${sessionsPath}/session/interactions`,
+    { items: [{ interaction_id: 'approval', kind: 'approval', request: { action: 'Run', description: 'Confirm' } }] },
+    (source) => source.listPendingInteractions('session', ''),
+    (source) => source.listPendingInteractions('session', ' '),
+    (items) => items.map((item) => [item.interactionId, item.status]), [['approval', 'pending']]],
+  ['getSession', `${sessionsPath}/session`, { id: 'session' },
+    (source) => source.getSession('session', false, ''), (source) => source.getSession('session'),
+    (session) => session.id, 'session'],
+  ['listSessions', `${sessionsPath}?page_size=50`, { items: [{ id: 'session' }] },
+    (source) => source.listSessions(), (source) => source.listSessions({ pageSize: 50 }),
+    (page) => page.items.map((session) => session.id), ['session']],
+  ['listAgentTurns', `${sessionsPath}/session/agents/main/turns?before_ordinal=5&page_size=2`,
+    { turns: [{ turn_id: 't4', ordinal: 4, items: [] }], has_more: true },
+    (source) => source.listAgentTurns('session', 'main', 5, 2),
+    (source) => source.listAgentTurns('session', 'main', 5, 2, ''),
+    (page) => [page.turns[0].turnId, page.hasMore], ['t4', true]],
+  ['listPrompts', `${sessionsPath}/session/prompts`, { queued: [{ prompt_id: 'queued', content: [] }] },
+    (source) => source.listPrompts('session'), (source) => source.listPrompts('session', ''),
+    (prompts) => prompts.queued.map((item) => item.promptId), ['queued']],
+  ['refreshMeta', '/api/v1/meta', { server_version: '2.7.3', capabilities: { websocket: false } },
+    (source) => source.refreshMeta(), (source) => source.refreshMeta(''),
+    (meta) => meta.serverVersion, '2.7.3']
+]) {
+  test(`${name} shares the in-flight request and reads again after settlement`, async (t) => {
+    const source = await connectLocal(t);
+    const requests = [];
+    const gate = Promise.withResolvers();
+    respond = async ({ method, url }) => {
+      requests.push([method, url]);
+      await gate.promise;
+      return response(200, { code: 0, data: payload });
+    };
+    const inFlight = first(source);
+    const concurrent = second(source);
+    gate.resolve();
+    const results = await Promise.all([inFlight, concurrent]);
+    assert.equal(concurrent, inFlight);
+    assert.deepEqual(results.map(readValue), [expected, expected]);
+    assert.deepEqual(requests, [['GET', `${localOrigin}${path}`]]);
+    assert.deepEqual(readValue(await first(source)), expected);
+    assert.equal(requests.length, 2);
+  });
+}
+
+test('getAgentRuntimeSnapshot coalesces the legacy status read for the default agent', async (t) => {
+  const source = await connectLocal(t);
+  respond = () => response(200, { code: 0, data: { server_version: '2.4.1', capabilities: { websocket: false } } });
+  await source.selectTarget('legacy', '');
+  const requests = [];
+  const gate = Promise.withResolvers();
+  respond = async ({ method, url }) => {
+    requests.push([method, url]);
+    await gate.promise;
+    return response(200, { code: 0, data: { model: 'legacy-model', busy: true } });
+  };
+  const first = source.getAgentRuntimeSnapshot('session');
+  const second = source.getAgentRuntimeSnapshot('session', 'main', '');
+  gate.resolve();
+  const results = await Promise.all([first, second]);
+  assert.equal(first, second);
+  assert.deepEqual(results.map((state) => [state.model, state.status]), [['legacy-model', 'running'], ['legacy-model', 'running']]);
+  assert.deepEqual(requests, [['GET', `${localOrigin}${sessionsPath}/session/status`]]);
+});
+
+test('different hosts, session IDs and query parameters use independent requests', async (t) => {
+  const source = await connectLocal(t);
+  const requests = [];
+  const gate = Promise.withResolvers();
+  respond = async ({ url }) => {
+    const { pathname, search } = new URL(url);
+    requests.push(pathname + search);
+    await gate.promise;
+    if (pathname.endsWith('/turns')) {
+      return response(200, { code: 0, data: { turns: [], has_more: search.includes('before_ordinal=5') } });
+    }
+    const id = pathname.split('/').at(-1);
+    return response(200, { code: 0, data: { id, title: pathname.includes('/proxy/') ? 'SSH' : 'Main' } });
+  };
+  const pending = [source.getSession('session', false, ''), source.getSession('session', false, 'ssh'),
+    source.getSession('other', false, ''), source.listAgentTurns('session', 'main', 5),
+    source.listAgentTurns('session', 'main', 6)];
+  gate.resolve();
+  const [main, ssh, other, earlier, later] = await Promise.all(pending);
+  assert.deepEqual([main.title, ssh.title, other.id, earlier.hasMore, later.hasMore], ['Main', 'SSH', 'other', true, false]);
+  assert.equal(requests.length, 5);
+  assert.equal(new Set(requests).size, 5);
+});
+
+test('a shared pending interaction rejection keeps diagnostics and permits a retry', async (t) => {
+  const source = await connectLocal(t);
+  const gate = Promise.withResolvers();
+  let requests = 0;
+  respond = () => {
+    requests += 1;
+    return gate.promise;
+  };
+  const first = source.listPendingInteractions('session', '');
+  const second = source.listPendingInteractions('session', '');
+  const outcomes = Promise.allSettled([first, second]);
+  gate.resolve(response(403, { code: 40301, msg: 'denied', request_id: 'single-flight-error' }));
+  const [one, two] = await outcomes;
+  assert.equal(requests, 1);
+  assert.equal(one.status, 'rejected');
+  assert.equal(two.status, 'rejected');
+  assert.equal(one.reason, two.reason);
+  assert.ok(one.reason instanceof RemoteApiError);
+  assert.equal(one.reason.bizCode, 40301);
+  assert.equal(one.reason.httpStatus, 403);
+  assert.equal(one.reason.requestId, 'single-flight-error');
+  respond = () => {
+    requests += 1;
+    return response(200, { code: 0, data: { items: [] } });
+  };
+  assert.deepEqual(await source.listPendingInteractions('session', ''), []);
+  assert.equal(requests, 2);
+});
+
+test('target, credential, base URL and disposal isolate flights when the session ID is reused', async (t) => {
+  const source = await connectLocal(t);
+  const credentials = new InMemoryAuthCredentialProvider();
+  await credentials.setLocalConnection(localOrigin, 'token-a');
+  source.setCredentialProvider(credentials);
+  const requests = [];
+  respond = ({ url, headers }) => {
+    if (url.endsWith('/meta')) {
+      return response(200, { code: 0, data: { server_version: '2.7.2', capabilities: { websocket: false } } });
+    }
+    const gate = Promise.withResolvers();
+    requests.push({ url, authorization: headers.authorization, gate });
+    return gate.promise;
+  };
+  const first = source.getSession('session');
+  const staleRequest = { bizCode: RemoteErrorCode.NETWORK_UNAVAILABLE, recoverable: false };
+  const firstRejected = assert.rejects(first, staleRequest);
+  await source.selectTarget('device-b', '');
+  const second = source.getSession('session');
+  const secondRejected = assert.rejects(second, staleRequest);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, requests[1].url);
+  await credentials.setLocalConnection(localOrigin, 'token-b');
+  const third = source.getSession('session');
+  const thirdRejected = assert.rejects(third, staleRequest);
+  const nextOrigin = 'http://localhost:3001/dev';
+  source.configureMode('live_local', region, nextOrigin);
+  await source.selectTarget('device-b', '');
+  const fourth = source.getSession('session');
+  const fourthRejected = assert.rejects(fourth, staleRequest);
+  source.dispose();
+  const fifth = source.getSession('session');
+  assert.deepEqual(requests.map(({ url, authorization }) => [url, authorization]), [
+    [`${localOrigin}${sessionsPath}/session`, 'Bearer token-a'], [`${localOrigin}${sessionsPath}/session`, 'Bearer token-a'],
+    [`${localOrigin}${sessionsPath}/session`, 'Bearer token-b'], [`${nextOrigin}${sessionsPath}/session`, 'Bearer token-b'],
+    [`${nextOrigin}${sessionsPath}/session`, 'Bearer token-b']
+  ]);
+  for (const { gate } of requests) {
+    gate.resolve(response(200, { code: 0, data: { id: 'session', title: 'Current' } }));
+  }
+  await Promise.all([firstRejected, secondRejected, thirdRejected, fourthRejected]);
+  assert.equal((await fifth).title, 'Current');
+});
+
+test('a WS interaction change separates old and new snapshots without evicting the replacement flight', async (t) => {
+  const source = await connectReadyLocal(t);
+  const gates = [];
+  respond = ({ url }) => {
+    assert.equal(url, `${localOrigin}${sessionsPath}/session/interactions`);
+    const gate = Promise.withResolvers();
+    gates.push(gate);
+    return gate.promise;
+  };
+  const old = source.listPendingInteractions('session', '');
+  receiveFrame({ type: 'interaction', session_id: 'session', agent_id: 'main', interaction_id: 'second',
+    kind: 'approval', status: 'pending', request: { action: 'Run', description: 'Confirm' } });
+  const current = source.listPendingInteractions('session', '');
+  assert.equal(gates.length, 2);
+  gates[0].resolve(response(200, { code: 0, data: { items: [] } }));
+  assert.deepEqual(await old, []);
+  const duplicate = source.listPendingInteractions('session', '');
+  assert.equal(duplicate, current);
+  gates[1].resolve(response(200, { code: 0, data: { items: [{ interaction_id: 'second', kind: 'approval',
+    request: { action: 'Run', description: 'Confirm' } }] } }));
+  assert.deepEqual((await current).map((item) => item.interactionId), ['second']);
+  assert.equal(gates.length, 2);
 });

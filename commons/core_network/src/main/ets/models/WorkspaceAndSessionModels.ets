@@ -14,12 +14,6 @@ export type SessionListView = 'flat' | 'by_workspace';
 
 export type SessionArchivedFilter = 'false' | 'true' | 'all';
 
-export type SessionEnvironmentType = 'local' | 'ssh' | 'docker' | 'command';
-
-export type SessionEnvironmentStatus = 'pending' | 'connecting' | 'ready' | 'disconnected' | 'disposed';
-
-export type SessionWarningSeverity = 'info' | 'warning' | 'error';
-
 export type SshHostStatus = 'pending' | 'connecting' | 'ready' | 'disconnected';
 
 @ObservedV2
@@ -41,11 +35,6 @@ export interface RegisterWorkspaceRequest {
   name?: string;
   additionalDirs?: string[];
   idempotencyKey?: string;
-}
-
-export interface UpdateWorkspaceRequest {
-  name?: string;
-  additionalDirs?: string[];
 }
 
 export interface SessionPullRequestSummary {
@@ -232,25 +221,6 @@ export interface BatchSessionActionResult {
   results: BatchSessionItemResult[];
   succeeded: number;
   failed: number;
-}
-
-export interface SessionWarning {
-  code: string;
-  message: string;
-  severity: SessionWarningSeverity;
-}
-
-export interface SessionEnvironmentBinding {
-  workspaceId: string;
-  environmentId: string;
-  cwd?: string;
-}
-
-export interface SessionEnvironmentInfo {
-  environmentId: string;
-  type: SessionEnvironmentType;
-  status: SessionEnvironmentStatus;
-  connectError?: string;
 }
 
 export type GlobalSearchMode = 'terms' | 'literal';

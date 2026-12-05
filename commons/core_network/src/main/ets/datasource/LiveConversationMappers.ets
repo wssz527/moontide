@@ -50,14 +50,14 @@ import {
   InteractionOutcome,
   InteractionRespondResult,
   InteractionState,
+  InteractionStatus,
   QuestionAnswerMethod,
-  QuestionAnswerValue,
   QuestionItem,
   QuestionOption,
   QuestionRequestPayload,
+  QuestionResponseAnswer,
   QuestionResponseRecord,
   SubagentTaskPhase,
-  TaskKind,
   TaskOutcome,
   TaskState,
   TaskStatus
@@ -72,33 +72,15 @@ import {
   ConfigWarningItem,
   GlobalConfigSnapshot,
   LocalizedMessageText,
-  MarketplaceClassification,
-  MarketplacePluginEntry,
-  MarketplacePluginInstalledInfo,
-  MarketplaceTier,
-  McpAuthBeginResult,
-  McpAuthStatus,
-  McpAuthStatusItem,
   McpExecutorKind,
-  McpInspectItem,
-  McpInspectOrigin,
   McpRemoteServerConfig,
   McpServerConfig,
   McpServerEntry,
-  McpServerLocator,
-  McpServerTestResult,
   McpStdioServerConfig,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
   ModelSwitchConfirmRule,
   ModelUpgradeNotice,
-  PluginGithubRef,
-  PluginGithubSource,
-  PluginHealthState,
-  PluginItem,
-  PluginOriginKind,
-  PluginSkillSummary,
-  PluginSourceKind,
   ProviderConnectionStatus,
   ProviderItem,
   ProviderModelSpec,
@@ -108,9 +90,7 @@ import {
   ProviderRetiredDefault,
   ProviderWireType,
   SetDefaultModelResult,
-  SkillItem,
-  ToolItem,
-  ToolSource
+  SkillItem
 } from '../models/SettingsAndCatalogModels';
 import {
   asJsonMap,
@@ -127,6 +107,7 @@ import {
   getString,
   getStringArray,
   getStringRecord,
+  getTimestamp,
   hasKey,
   JsonList,
   parseJsonMap,
@@ -1176,15 +1157,20 @@ function toInteractionOutcome(raw: string): InteractionOutcome | undefined {
   return undefined;
 }
 
-function decodeQuestionAnswersRecord(rawMap: JsonMap | undefined): Record<string, QuestionAnswerValue> {
-  const result: Record<string, QuestionAnswerValue> = {};
+function decodeQuestionAnswersRecord(rawMap: JsonMap | undefined): Record<string, QuestionResponseAnswer> {
+  const result: Record<string, QuestionResponseAnswer> = {};
   if (rawMap === undefined) {
     return result;
   }
   const keys: string[] = Object.keys(rawMap);
   for (let i: number = 0; i < keys.length; i++) {
     const k: string = keys[i];
-    const am: JsonMap | undefined = asJsonMap(rawMap[k]);
+    const raw: JsonRaw = rawMap[k];
+    if (typeof raw === 'string' || raw === true) {
+      result[k] = raw;
+      continue;
+    }
+    const am: JsonMap | undefined = asJsonMap(raw);
     if (am === undefined) {
       continue;
     }
@@ -1209,10 +1195,11 @@ function decodeQuestionAnswersRecord(rawMap: JsonMap | undefined): Record<string
 }
 
 export function decodeInteractionState(raw: JsonRaw, fallbackSessionId: string = '',
-  fallbackAgentId: string = 'main'): InteractionState | undefined {
+  fallbackAgentId: string = 'main', defaultStatus?: InteractionStatus): InteractionState | undefined {
   const m: JsonMap | undefined = asJsonMap(raw);
   const kind: string = getOptionalString(m, 'kind') ?? '';
-  const status: string = getOptionalString(m, 'status') ?? '';
+  const hasStatus: boolean = hasKey(m, 'status');
+  const status: string = hasStatus ? (getOptionalString(m, 'status') ?? '') : (defaultStatus ?? '');
   const interactionId: string = getString(m, 'interaction_id') || getString(m, 'id');
   if (kind.length === 0 || (status !== 'pending' && status !== 'ended') || interactionId.length === 0) {
     return undefined;
@@ -1221,7 +1208,7 @@ export function decodeInteractionState(raw: JsonRaw, fallbackSessionId: string =
   state.interactionId = interactionId;
   state.sessionId = getString(m, 'session_id', fallbackSessionId);
   state.agentId = getString(m, 'agent_id', fallbackAgentId);
-  state.createdAt = getString(m, 'created_at') || getString(m, 'event_created_at');
+  state.createdAt = getTimestamp(m, 'created_at') || getTimestamp(m, 'event_created_at');
   state.status = status;
   state.outcome = toInteractionOutcome(getString(m, 'outcome'));
   state.endedAt = getString(m, 'ended_at');
@@ -1242,7 +1229,7 @@ export function decodeInteractionState(raw: JsonRaw, fallbackSessionId: string =
         toolName: getString(reqMap, 'tool_name') || getString(reqMap, 'toolName'),
         action: getString(reqMap, 'action'),
         toolInputDisplayRawJson: getRawJsonString(reqMap, 'tool_input_display') ?? getRawJsonString(reqMap, 'display'),
-        expiresAt: getString(reqMap, 'expires_at')
+        expiresAt: getTimestamp(reqMap, 'expires_at')
       };
       state.approvalRequest = req;
     }
@@ -1897,33 +1884,6 @@ export function decodeActivateSkillResult(raw: JsonRaw, fallbackName: string): A
   };
 }
 
-export function decodeToolItem(raw: JsonRaw): ToolItem {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const srcRaw: string = getString(m, 'source', 'builtin');
-  const source: ToolSource = (srcRaw === 'skill' || srcRaw === 'mcp') ? srcRaw : 'builtin';
-  return {
-    name: getString(m, 'name'),
-    description: getString(m, 'description'),
-    inputSchemaRawJson: getRawJsonString(m, 'input_schema'),
-    source: source,
-    mcpServerId: getOptionalString(m, 'mcp_server_id'),
-    active: getOptionalBoolean(m, 'active')
-  };
-}
-
-function toMcpAuthStatus(raw: string): McpAuthStatus {
-  if (
-    raw === 'bearer-token' ||
-    raw === 'oauth-required' ||
-    raw === 'oauth-authorized' ||
-    raw === 'oauth-expired' ||
-    raw === 'unavailable'
-  ) {
-    return raw;
-  }
-  return 'not-applicable';
-}
-
 export function decodeMcpServerConfig(raw: JsonRaw): McpServerConfig {
   const m: JsonMap | undefined = asJsonMap(raw);
   const transport: string = getString(m, 'transport', 'stdio');
@@ -1975,161 +1935,6 @@ export function decodeMcpServerEntry(raw: JsonRaw): McpServerEntry {
     source: getString(m, 'source', 'global'),
     origin: getString(m, 'origin', 'global'),
     mutable: getBoolean(m, 'mutable', true)
-  };
-}
-
-export function decodeMcpInspectItem(raw: JsonRaw): McpInspectItem {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const locMap: JsonMap | undefined = getMap(m, 'locator');
-  let locator: McpServerLocator;
-  if (getString(locMap, 'source') === 'plugin') {
-    locator = {
-      source: 'plugin',
-      pluginId: getString(locMap, 'plugin_id'),
-      serverName: getString(locMap, 'server_name')
-    };
-  } else {
-    locator = {
-      source: 'global',
-      name: getString(locMap, 'name') || getString(m, 'runtime_name')
-    };
-  }
-  const origRaw: string = getString(m, 'origin', 'global');
-  const origin: McpInspectOrigin = (origRaw === 'plugin' || origRaw === 'caller') ? origRaw : 'global';
-  return {
-    serverId: getString(m, 'server_id'),
-    locator: locator,
-    runtimeName: getString(m, 'runtime_name'),
-    canonicalUrl: getOptionalString(m, 'canonical_url'),
-    origin: origin,
-    config: decodeMcpServerConfig(getMap(m, 'config')),
-    enabled: getBoolean(m, 'enabled', true),
-    editable: getBoolean(m, 'editable', true),
-    authStatus: toMcpAuthStatus(getString(m, 'auth_status')),
-    checkedAt: getNumber(m, 'checked_at', 0),
-    error: getOptionalString(m, 'error')
-  };
-}
-
-export function decodeMcpServerTestResult(raw: JsonRaw): McpServerTestResult {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  return {
-    success: getBoolean(m, 'success', false),
-    output: getString(m, 'output')
-  };
-}
-
-export function decodeMcpAuthStatusItem(raw: JsonRaw): McpAuthStatusItem {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  return {
-    name: getString(m, 'name'),
-    authStatus: toMcpAuthStatus(getString(m, 'auth_status'))
-  };
-}
-
-export function decodeMcpAuthBeginResult(raw: JsonRaw): McpAuthBeginResult {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const st: string = getString(m, 'status');
-  return {
-    status: st === 'already-authorized' ? 'already-authorized' : 'authorization-required',
-    flowId: getOptionalString(m, 'flow_id'),
-    authorizationUrl: getOptionalString(m, 'authorization_url')
-  };
-}
-
-export function decodePluginItem(raw: JsonRaw): PluginItem {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const stateRaw: string = getString(m, 'state', 'ok');
-  const state: PluginHealthState = stateRaw === 'error' ? 'error' : 'ok';
-  const sourceRaw: string = getString(m, 'source', 'local-path');
-  const source: PluginSourceKind = (sourceRaw === 'zip-url' || sourceRaw === 'github') ? sourceRaw : 'local-path';
-  const originRaw: string = getString(m, 'origin', 'unknown');
-  const origin: PluginOriginKind = (originRaw === 'marketplace' || originRaw === 'custom') ? originRaw : 'unknown';
-  const ghMap: JsonMap | undefined = getMap(m, 'github');
-  let github: PluginGithubSource | undefined = undefined;
-  if (ghMap !== undefined) {
-    const refMap: JsonMap | undefined = getMap(ghMap, 'ref');
-    const kindRaw: string = getString(refMap, 'kind', 'branch');
-    const ref: PluginGithubRef = {
-      kind: (kindRaw === 'tag' || kindRaw === 'sha') ? kindRaw : 'branch',
-      value: getString(refMap, 'value')
-    };
-    github = {
-      owner: getString(ghMap, 'owner'),
-      repo: getString(ghMap, 'repo'),
-      ref: ref,
-      installedSha: getOptionalString(ghMap, 'installed_sha')
-    };
-  }
-  const rawSkills: JsonList = getList(m, 'skills');
-  const skills: PluginSkillSummary[] = [];
-  for (let i: number = 0; i < rawSkills.length; i++) {
-    const sm: JsonMap | undefined = asJsonMap(rawSkills[i]);
-    if (sm !== undefined) {
-      skills.push({
-        name: getString(sm, 'name'),
-        displayName: getOptionalString(sm, 'display_name'),
-        description: getOptionalString(sm, 'description')
-      });
-    }
-  }
-  return {
-    id: getString(m, 'id'),
-    displayName: getString(m, 'display_name') || getString(m, 'id'),
-    description: getOptionalString(m, 'description'),
-    shortDescription: getOptionalString(m, 'short_description'),
-    longDescription: getOptionalString(m, 'long_description'),
-    version: getOptionalString(m, 'version'),
-    enabled: getBoolean(m, 'enabled', true),
-    state: state,
-    skillCount: getNumber(m, 'skill_count', 0),
-    mcpServerCount: getNumber(m, 'mcp_server_count', 0),
-    enabledMcpServerCount: getNumber(m, 'enabled_mcp_server_count', 0),
-    hookCount: getNumber(m, 'hook_count', 0),
-    commandCount: getNumber(m, 'command_count', 0),
-    hasErrors: getBoolean(m, 'has_errors', false),
-    source: source,
-    origin: origin,
-    catalogId: getOptionalString(m, 'catalog_id'),
-    installedAt: getString(m, 'installed_at'),
-    originalSource: getOptionalString(m, 'original_source'),
-    github: github,
-    skills: skills.length > 0 ? skills : undefined
-  };
-}
-
-export function decodeMarketplacePluginEntry(raw: JsonRaw): MarketplacePluginEntry {
-  const m: JsonMap | undefined = asJsonMap(raw);
-  const clsRaw: string = getString(m, 'classification', getString(m, 'tier'));
-  const classification: MarketplaceClassification = (clsRaw === 'third_party' || clsRaw === 'third-party') ? 'third_party' : 'official';
-  const tierRaw: string = getString(m, 'tier', 'official');
-  const tier: MarketplaceTier = (tierRaw === 'curated' || tierRaw === 'third-party') ? tierRaw : 'official';
-  const instMap: JsonMap | undefined = getMap(m, 'installed');
-  let installed: MarketplacePluginInstalledInfo | undefined = undefined;
-  if (instMap !== undefined) {
-    installed = {
-      version: getOptionalString(instMap, 'version'),
-      enabled: getBoolean(instMap, 'enabled', false)
-    };
-  }
-  return {
-    id: getString(m, 'id'),
-    classification: classification,
-    tier: tier,
-    displayName: getString(m, 'display_name') || getString(m, 'id'),
-    description: getOptionalString(m, 'description'),
-    shortDescription: getOptionalString(m, 'short_description'),
-    longDescription: getOptionalString(m, 'long_description'),
-    homepage: getOptionalString(m, 'homepage'),
-    keywords: getStringArray(m, 'keywords'),
-    version: getOptionalString(m, 'version'),
-    source: getOptionalString(m, 'source'),
-    iconUrl: getOptionalString(m, 'icon_url'),
-    sha256sum: getOptionalString(m, 'sha256sum'),
-    platforms: getStringArray(m, 'platforms'),
-    installed: installed,
-    updateAvailable: getBoolean(m, 'update_available', false),
-    capabilityId: getOptionalString(m, 'capability_id')
   };
 }
 

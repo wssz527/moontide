@@ -54,6 +54,7 @@ const network = {
   ...loadEts(path.join(networkSrc, 'models/ProtocolEnvelope.ets')),
   ...loadEts(path.join(networkSrc, 'models/ConversationModels.ets')),
   ...loadEts(path.join(networkSrc, 'models/ChatQuoteModels.ets')),
+  ...loadEts(path.join(networkSrc, 'models/DomainLabels.ets')),
   ...loadEts(path.join(networkSrc, 'models/SettingsAndCatalogModels.ets')),
   ...loadEts(path.join(networkSrc, 'store/SideChatDraftStore.ets'))
 };
@@ -69,9 +70,14 @@ const {
 
 const {
   SLASH_SKILL_SUGGESTION_LIMIT,
+  computeApprovalDockMaxHeight,
+  computeComposerSheetMaxHeight,
+  computeSlashOverlayScrollMaxHeight,
   extractActiveSlashQuery,
+  isSoftKeyboardCompressed,
   rankAndFilterSkills,
   resolveAssistantFooterActions,
+  shouldHideAmbientChatStrips,
   shouldWrapCodeFenceLanguage,
   splitHighlightSegments,
   stepSlashHighlightIndex,
@@ -859,4 +865,97 @@ test('accepted side chat submissions complete with pending history and stale res
   assert.equal(view.errorKind, '');
   assert.deepEqual(view.items.map((item) => [item.itemId, item.status, item.text]),
     [['first-side-item', 'ended', ''], ['new', 'ended', 'Live reply']]);
+});
+
+test('slash overlay scroll height and ambient strips adapt cleanly under short-screen soft keyboard compression', () => {
+  // Pura X Max unfolded (939x664vp) with keyboard open: stage shrinks to ~288vp
+  assert.equal(isSoftKeyboardCompressed(288, 665), true);
+  assert.equal(shouldHideAmbientChatStrips(false, 288, 665), true);
+  assert.equal(shouldHideAmbientChatStrips(true, 288, 665), true);
+  const unfoldedWithChips = computeSlashOverlayScrollMaxHeight(288, 4, true, true);
+  assert.equal(unfoldedWithChips, 80);
+  const unfoldedNoChips = computeSlashOverlayScrollMaxHeight(288, 4, true, false);
+  assert.equal(unfoldedNoChips, 108);
+
+  // Pura X Max unfolded with keyboard closed: stage ~584vp, ambient strips stay visible when slash closed
+  assert.equal(isSoftKeyboardCompressed(584, 665), false);
+  assert.equal(shouldHideAmbientChatStrips(false, 584, 665), false);
+  assert.equal(shouldHideAmbientChatStrips(true, 584, 665), true);
+  assert.equal(computeSlashOverlayScrollMaxHeight(584, 4, true, true), 168);
+
+  // Pura X Max folded narrow (459x672vp) with keyboard open: stage ~372vp, topReserve ~82vp
+  assert.equal(isSoftKeyboardCompressed(372, 672), true);
+  assert.equal(shouldHideAmbientChatStrips(false, 372, 672), false);
+  assert.equal(shouldHideAmbientChatStrips(true, 372, 672), true);
+  assert.equal(computeSlashOverlayScrollMaxHeight(372, 82, true, true), 86);
+
+  // Regular phone (390x844vp) with keyboard open keeps full suggestion height
+  assert.equal(computeSlashOverlayScrollMaxHeight(544, 96, false, false), 228);
+
+  // Extreme compression floors at 56vp so at least one skill suggestion remains scrollable
+  assert.equal(computeSlashOverlayScrollMaxHeight(220, 4, true, true), 56);
+  // Unmeasured stage height falls back to default cap
+  assert.equal(computeSlashOverlayScrollMaxHeight(0, 0, true, true), 168);
+  assert.equal(computeSlashOverlayScrollMaxHeight(0, 0, false, false), 228);
+});
+
+test('computeApprovalDockMaxHeight adapts under soft keyboard compression without pushing ComposerCapsule off screen', () => {
+  // Uncompressed states preserve compact (232vp) and regular (380vp) defaults
+  assert.equal(computeApprovalDockMaxHeight(584, 664, 4, true, false), 232);
+  assert.equal(computeApprovalDockMaxHeight(584, 664, 4, true, true), 232);
+  assert.equal(computeApprovalDockMaxHeight(748, 844, 96, false, false), 380);
+  assert.equal(computeApprovalDockMaxHeight(0, 664, 4, true, false), 232);
+  assert.equal(computeApprovalDockMaxHeight(0, 844, 96, false, true), 380);
+
+  // Pura X Max unfolded (939x664vp) with keyboard open: stage ~288vp, topReserve 4vp
+  const unfoldedPlain = computeApprovalDockMaxHeight(288, 664, 4, true, false);
+  const unfoldedFeedback = computeApprovalDockMaxHeight(288, 664, 4, true, true);
+  assert.equal(unfoldedPlain, 120);
+  assert.equal(unfoldedFeedback, 148);
+  assert.ok(unfoldedPlain < 232 && unfoldedPlain >= 104);
+  assert.ok(unfoldedFeedback < 232 && unfoldedFeedback > unfoldedPlain);
+  // Dock content + chrome (26vp) + ComposerCapsule (~104vp) stays within usable 284vp
+  assert.ok(unfoldedFeedback + 26 + 104 <= 288 - 4);
+
+  // Pura X Max folded narrow (459x672vp) with keyboard open: stage ~372vp, topReserve 82vp
+  const foldedPlain = computeApprovalDockMaxHeight(372, 672, 82, true, false);
+  const foldedFeedback = computeApprovalDockMaxHeight(372, 672, 82, true, true);
+  assert.equal(foldedPlain, 126);
+  assert.equal(foldedFeedback, 154);
+  assert.ok(foldedFeedback + 26 + 104 <= 372 - 82);
+
+  // Regular phone (390x844vp) with keyboard open: stage ~544vp, topReserve 96vp
+  assert.equal(computeApprovalDockMaxHeight(544, 844, 96, false, false), 284);
+  assert.equal(computeApprovalDockMaxHeight(544, 844, 96, false, true), 312);
+
+  // Wide tablet (1200x800vp) with plenty of room still respects baseMax cap
+  assert.equal(computeApprovalDockMaxHeight(560, 800, 4, false, true), 380);
+
+  // Extreme compression floors at 104vp so internal Scroll stays usable
+  assert.equal(computeApprovalDockMaxHeight(220, 664, 4, true, false), 104);
+  assert.equal(computeApprovalDockMaxHeight(220, 664, 4, true, true), 104);
+});
+
+test('computeComposerSheetMaxHeight clamps sheet and popover heights under soft keyboard compression', () => {
+  // Uncompressed states preserve original windowHeightVp ratios (0.66 popover / 0.86 sheet)
+  assert.equal(computeComposerSheetMaxHeight(584, 664, true), Math.floor(664 * 0.66));
+  assert.equal(computeComposerSheetMaxHeight(584, 664, false), Math.floor(664 * 0.86));
+  assert.equal(computeComposerSheetMaxHeight(748, 844, false), Math.floor(844 * 0.86));
+  assert.equal(computeComposerSheetMaxHeight(0, 664, false), Math.floor(664 * 0.86));
+
+  // Pura X Max unfolded (664vp) with keyboard open: stage ~288vp
+  assert.equal(computeComposerSheetMaxHeight(288, 664, true), 264);
+  assert.equal(computeComposerSheetMaxHeight(288, 664, false), 276);
+
+  // Pura X Max folded narrow (672vp) with keyboard open: stage ~372vp -> sheet capped at 360vp
+  assert.equal(computeComposerSheetMaxHeight(372, 672, false), 360);
+  assert.equal(computeComposerSheetMaxHeight(372, 672, true), 348);
+
+  // Regular phone (844vp) with keyboard open: stage ~544vp
+  assert.equal(computeComposerSheetMaxHeight(544, 844, false), 532);
+  assert.equal(computeComposerSheetMaxHeight(544, 844, true), 520);
+
+  // Extreme compression floors at 180vp
+  assert.equal(computeComposerSheetMaxHeight(180, 664, true), 180);
+  assert.equal(computeComposerSheetMaxHeight(180, 664, false), 180);
 });

@@ -7,19 +7,12 @@ import {
   RemoteTargetContext
 } from '../models/ProtocolEnvelope';
 import {
-  BuiltinCapabilityItem,
   DeviceListResponse,
-  OAuthLoginCancelResult,
-  OAuthLoginFlow,
-  OAuthLoginStartRequest,
-  OAuthLogoutResult,
   OAuthUsageResult,
   OAuthUserInfoResult,
   RealtimeChannelReadiness,
-  RelayOAuthExchangeRequest,
   RelayUserProfile,
   RemoteControlTunnelStatus,
-  ServerAuthSnapshot,
   ServerCapabilities,
   ServerMeta
 } from '../models/AuthAndDeviceModels';
@@ -35,20 +28,16 @@ import {
   LocalSshConfigResponse,
   RegisterWorkspaceRequest,
   SaveSshHostRequest,
-  SessionEnvironmentBinding,
-  SessionEnvironmentInfo,
   SessionListQuery,
   SessionListResponse,
   RatingAppearance,
   RatingEvent,
   SessionSummary,
-  SessionWarning,
   SshHostItem,
   SshHostTestResult,
   UndoTurnRequest,
   UndoTurnResult,
   UpdateSessionProfileRequest,
-  UpdateWorkspaceRequest,
   WorkspaceItem
 } from '../models/WorkspaceAndSessionModels';
 import {
@@ -72,9 +61,6 @@ import {
   TaskState
 } from '../models/InteractionAndTaskModels';
 import {
-  BrowserElementAnnotation,
-  BrowserTabState,
-  BrowserViewportPreset,
   FileDiffRequest,
   FileDiffResponse,
   FsGrepRequest,
@@ -85,7 +71,6 @@ import {
   FsReadResponse,
   FsSearchRequest,
   FsSearchResponse,
-  FsSuggestRequest,
   GitPullRequestInfo,
   GitStatusRequest,
   GitStatusResponse,
@@ -102,31 +87,17 @@ import {
   CatalogProviderItem,
   GlobalConfigPatch,
   GlobalConfigSnapshot,
-  InstallPluginRequest,
-  MarketplacePluginEntry,
-  McpAuthBeginResult,
-  McpAuthCancelRequest,
-  McpAuthCompleteRequest,
-  McpAuthStatusItem,
-  McpInspectItem,
-  McpInspectRequest,
   McpServerConfig,
   McpServerCreateRequest,
   McpServerEntry,
-  McpServerLocator,
-  McpServerTestRequest,
-  McpServerTestResult,
   ModelAliasItem,
   ModelSwitchConfirmConfig,
-  PluginActionKind,
-  PluginItem,
   ProviderItem,
   ProviderRefreshResult,
   ProviderSaveRequest,
   SetDefaultModelResult,
   SkillItem,
-  ThinkingSpec,
-  ToolItem
+  ThinkingSpec
 } from '../models/SettingsAndCatalogModels';
 import { WsEventListener } from '../models/WsProtocolFrames';
 import { IMockScenarioController } from './MockDebugScenario';
@@ -172,7 +143,6 @@ export interface RemoteSourceSnapshot {
 export interface IRemoteDataSource {
   getMode(): DataSourceMode;
   getRegion(): RelayRegion;
-  setRegion(region: RelayRegion): void;
   getActiveTarget(): RemoteTargetContext;
   selectTarget(deviceId: string, hostId?: string): Promise<void>;
   notifyAppForeground(): Promise<void>;
@@ -186,7 +156,6 @@ export interface IRemoteDataSource {
   getMockScenarioController(): IMockScenarioController | undefined;
 
   getRelayUser(): Promise<RelayUserProfile>;
-  exchangeRelayOAuthToken(request: RelayOAuthExchangeRequest): Promise<void>;
   logoutRelay(): Promise<void>;
   listDevices(): Promise<DeviceListResponse>;
   renameDevice(deviceId: string, alias: string): Promise<void>;
@@ -197,10 +166,6 @@ export interface IRemoteDataSource {
 
   listWorkspaces(includeHosts?: boolean): Promise<WorkspaceItem[]>;
   registerWorkspace(request: RegisterWorkspaceRequest, hostId?: string): Promise<WorkspaceItem>;
-  updateWorkspace(workspaceId: string, request: UpdateWorkspaceRequest, hostId?: string): Promise<WorkspaceItem>;
-  deleteWorkspace(workspaceId: string, hostId?: string): Promise<boolean>;
-  promoteWorkspacePrimaryDir(workspaceId: string, path: string, hostId?: string): Promise<WorkspaceItem>;
-  getWorkspaceTrust(workspaceId: string, hostId?: string): Promise<boolean>;
   setWorkspaceTrust(workspaceId: string, trusted: boolean, hostId?: string): Promise<boolean>;
 
   listSessions(query?: SessionListQuery): Promise<SessionListResponse>;
@@ -213,15 +178,10 @@ export interface IRemoteDataSource {
     hostId?: string
   ): Promise<UpdateSessionProfileResult>;
   generateSessionTitle(sessionId: string, request?: GenerateTitleRequest, hostId?: string): Promise<string>;
-  getSessionWarnings(sessionId: string, hostId?: string): Promise<SessionWarning[]>;
-  getSessionEnvironment(sessionId: string, hostId?: string): Promise<SessionEnvironmentBinding>;
-  getSessionEnvironments(sessionId: string, hostId?: string): Promise<SessionEnvironmentInfo[]>;
   cancelSession(sessionId: string, request?: CancelSessionRequest, hostId?: string): Promise<boolean>;
-  waitSessionIdle(sessionId: string, timeoutMs?: number, hostId?: string): Promise<SessionSummary>;
   archiveSession(sessionId: string, hostId?: string): Promise<boolean>;
   restoreSession(sessionId: string, hostId?: string): Promise<SessionSummary>;
   batchArchiveSessions(ids: string[], hostId?: string): Promise<BatchSessionActionResult>;
-  batchRestoreSessions(ids: string[], hostId?: string): Promise<BatchSessionActionResult>;
   deleteSession(sessionId: string, hostId?: string): Promise<boolean>;
   forkSession(sessionId: string, request?: ForkSessionRequest, hostId?: string): Promise<SessionSummary>;
   compactSession(sessionId: string, request?: CompactSessionRequest, hostId?: string): Promise<void>;
@@ -239,13 +199,6 @@ export interface IRemoteDataSource {
   subscribeSession(sessionId: string, agentIds?: string[], hostId?: string): Promise<void>;
   unsubscribeSession(sessionId: string, agentIds?: string[], hostId?: string): Promise<void>;
   listAgentTurns(
-    sessionId: string,
-    agentId: string,
-    beforeOrdinal?: number,
-    pageSize?: number,
-    hostId?: string
-  ): Promise<AgentTurnsPage>;
-  listSideChatVisibleTurns(
     sessionId: string,
     agentId: string,
     beforeOrdinal?: number,
@@ -309,7 +262,6 @@ export interface IRemoteDataSource {
   readSessionFile(sessionId: string, request: FsReadRequest, hostId?: string): Promise<FsReadResponse>;
   searchSessionFiles(sessionId: string, request: FsSearchRequest, hostId?: string): Promise<FsSearchResponse>;
   grepSessionFiles(sessionId: string, request: FsGrepRequest, hostId?: string): Promise<FsGrepResponse>;
-  suggestWorkspaceFiles(workspace: string, request: FsSuggestRequest, hostId?: string): Promise<FsSearchResponse>;
   getGitStatus(sessionId: string, request?: GitStatusRequest, hostId?: string): Promise<GitStatusResponse>;
   getPullRequest(sessionId: string, root?: string, hostId?: string): Promise<GitPullRequestInfo | undefined>;
   getFileDiff(sessionId: string, request: FileDiffRequest, hostId?: string): Promise<FileDiffResponse>;
@@ -337,19 +289,8 @@ export interface IRemoteDataSource {
   createHostDirectory(path: string, hostId?: string): Promise<string>;
 
   // Guarded by capabilities.remoteBrowser; live relay throws CAPABILITY_UNSUPPORTED until remote server exposes it.
-  getBrowserState(sessionId: string): Promise<BrowserTabState>;
-  navigateBrowser(sessionId: string, url: string): Promise<BrowserTabState>;
-  setBrowserViewport(sessionId: string, viewport: BrowserViewportPreset): Promise<BrowserTabState>;
-  setBrowserTakeover(sessionId: string, manualTakeover: boolean): Promise<BrowserTabState>;
-  submitBrowserAnnotation(sessionId: string, annotation: BrowserElementAnnotation): Promise<void>;
-
   getConfig(hostId?: string): Promise<GlobalConfigSnapshot>;
   updateConfig(patch: GlobalConfigPatch, hostId?: string): Promise<GlobalConfigSnapshot>;
-  getAuthSnapshot(hostId?: string): Promise<ServerAuthSnapshot>;
-  startOAuthLogin(request?: OAuthLoginStartRequest, hostId?: string): Promise<OAuthLoginFlow>;
-  pollOAuthLogin(provider?: string, hostId?: string): Promise<OAuthLoginFlow | undefined>;
-  cancelOAuthLogin(provider?: string, hostId?: string): Promise<OAuthLoginCancelResult>;
-  logoutManagedOAuth(provider?: string, hostId?: string): Promise<OAuthLogoutResult>;
   getOAuthUsage(provider?: string, hostId?: string): Promise<OAuthUsageResult>;
   getOAuthUserInfo(provider?: string, hostId?: string): Promise<OAuthUserInfoResult>;
 
@@ -359,7 +300,6 @@ export interface IRemoteDataSource {
   getModelSwitchConfirmConfig(hostId?: string): Promise<ModelSwitchConfirmConfig>;
 
   listProviders(hostId?: string): Promise<ProviderItem[]>;
-  getProvider(providerId: string, hostId?: string): Promise<ProviderItem>;
   createProvider(request: ProviderSaveRequest, hostId?: string): Promise<ProviderItem>;
   updateProvider(providerId: string, request: ProviderSaveRequest, hostId?: string): Promise<ProviderItem>;
   deleteProvider(providerId: string, hostId?: string): Promise<void>;
@@ -374,35 +314,9 @@ export interface IRemoteDataSource {
     request?: ActivateSkillRequest,
     hostId?: string
   ): Promise<ActivateSkillResult>;
-  listTools(sessionId?: string, hostId?: string): Promise<ToolItem[]>;
-
   listMcpServers(hostId?: string): Promise<McpServerEntry[]>;
-  createMcpServer(request: McpServerCreateRequest, hostId?: string): Promise<McpServerEntry[]>;
   updateMcpServer(name: string, request: McpServerCreateRequest | McpServerConfig, cwdOrHostId?: string,
     hostId?: string): Promise<McpServerEntry[]>;
-  deleteMcpServer(name: string, hostId?: string): Promise<McpServerEntry[]>;
-  inspectMcpServers(request?: McpInspectRequest, hostId?: string): Promise<McpInspectItem[]>;
-  testMcpServer(request: McpServerTestRequest, hostId?: string): Promise<McpServerTestResult>;
-  getMcpAuthStatuses(hostId?: string): Promise<McpAuthStatusItem[]>;
-  beginMcpAuth(locator: McpServerLocator, hostId?: string): Promise<McpAuthBeginResult>;
-  completeMcpAuth(request: McpAuthCompleteRequest, hostId?: string): Promise<void>;
-  cancelMcpAuth(request: McpAuthCancelRequest, hostId?: string): Promise<void>;
-  resetMcpAuth(locator: McpServerLocator, hostId?: string): Promise<void>;
-
-  listCapabilities(hostId?: string): Promise<BuiltinCapabilityItem[]>;
-  getCapability(capabilityId: string, hostId?: string): Promise<BuiltinCapabilityItem>;
-  installCapability(
-    capabilityId: string,
-    stopRunningProcesses?: boolean,
-    hostId?: string
-  ): Promise<BuiltinCapabilityItem>;
-
-  listPlugins(hostId?: string): Promise<PluginItem[]>;
-  getPlugin(pluginId: string, locale?: string, hostId?: string): Promise<PluginItem>;
-  listPluginMarketplace(hostId?: string): Promise<MarketplacePluginEntry[]>;
-  installPlugin(request: InstallPluginRequest, hostId?: string): Promise<PluginItem>;
-  mutatePlugin(pluginId: string, action: PluginActionKind, hostId?: string): Promise<boolean>;
-
   listSshHosts(): Promise<SshHostItem[]>;
   listLocalSshAliases(): Promise<LocalSshConfigResponse>;
   saveSshHost(id: string, request: SaveSshHostRequest): Promise<boolean>;

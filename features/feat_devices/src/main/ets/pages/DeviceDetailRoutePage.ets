@@ -80,18 +80,8 @@ export struct DeviceDetailRoutePage {
     this.loadToken = this.loadToken + 1;
   }
 
-  @Monitor('focus.activeDeviceId')
-  onActiveDeviceChanged(): void {
-    void this.reloadAll();
-  }
-
-  @Monitor('focus.activeHostId')
-  onActiveHostChanged(): void {
-    void this.reloadAll();
-  }
-
-  @Monitor('focus.lastScenarioEventSeq')
-  onScenarioEvent(): void {
+  @Monitor('focus.activeDeviceId', 'focus.activeHostId', 'focus.lastScenarioEventSeq')
+  onTargetOrScenarioChanged(): void {
     void this.reloadAll();
   }
 

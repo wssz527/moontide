@@ -1,6 +1,4 @@
-import { BusinessError } from '@kit.BasicServicesKit';
-import { SymbolGlyphModifier } from '@kit.ArkUI';
-import { hilog } from '@kit.PerformanceAnalysisKit';
+import { UIContext } from '@kit.ArkUI';
 import { HdsNavigation, HdsSideBar } from '@kit.UIDesignKit';
 import {
   BreakpointState,
@@ -16,10 +14,8 @@ import {
   scaleChromeFontSize
 } from '@kimi/core_design';
 import {
-  ConnectionHealthState,
   getWorkspaceFocusStore,
   SettingsSectionAnchor,
-  TurnItemState,
   WorkspaceFocusStore
 } from '@kimi/core_network';
 import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
@@ -31,15 +27,15 @@ import {
 import { DevicesSidebarPanel } from '@kimi/feat_devices';
 import { SettingsCenterPanel } from '@kimi/feat_settings';
 import {
-  SideChatBtwModal,
-  SubagentDetailModal,
   syncSideChatForFocusChange,
   syncSideChatForRealtimeChannelChange,
   WorkspaceWorkbenchPanel
 } from '@kimi/feat_workspace';
+import { DebugScenarioOverlay } from '../components/DebugScenarioOverlay';
 import { ProtocolUpgradeNoticeBanner } from '../components/ProtocolUpgradeNoticeBanner';
-import { runSessionMenuAction, SideChatMarkdownHost } from './PhoneSingleShell';
-import { dismissDrawerKeyboard, shellSessionTitle, syncWindowSystemBarTheme } from './ShellControls';
+import { buildShellSessionTitleRow, buildShellTopMoreMenu } from './ShellChrome';
+import { renderShellOverlays } from './ShellOverlays';
+import { ShellRuntime } from './ShellRuntime';
 
 @ComponentV2
 export struct SplitBenchShell {
@@ -49,50 +45,24 @@ export struct SplitBenchShell {
   @Local private chatController: ChatStreamController = getSharedChatStreamController();
 
   private readonly navPathStack: NavPathStack = new NavPathStack();
+  private readonly runtime: ShellRuntime = new ShellRuntime();
   private readonly useHdsNavigation: boolean = MaterialGate.isHdsNavigationSupported();
   private readonly useHdsSideBar: boolean = MaterialGate.isHdsSideBarSupported();
   private restoreDrawerAfterSettingsClose: boolean = false;
-  private systemBarResyncTimer: number = -1;
-  private disposed: boolean = false;
 
   aboutToAppear(): void {
-    this.disposed = false;
+    this.runtime.markActive();
     this.focus.currentHoldingHand = 'right';
-    this.onSidebarLayoutChanged();
-    this.onWorkspaceSheetRequested();
-    this.navPathStack.setInterception({
-      didShow: (_from: NavDestinationContext | NavBar, _to: NavDestinationContext | NavBar,
-        _operation: NavigationOperation, _isAnimated: boolean): void => {
-        this.resyncSystemBar();
-      }
-    });
-    this.resyncSystemBar();
+    this.onWideLayoutStateChanged();
+    this.runtime.bindNavigationResync(
+      this.navPathStack,
+      (): UIContext => this.getUIContext(),
+      (): boolean => this.focus.isDarkTheme()
+    );
   }
 
   aboutToDisappear(): void {
-    this.disposed = true;
-    this.clearSystemBarResyncTimer();
-  }
-
-  private clearSystemBarResyncTimer(): void {
-    if (this.systemBarResyncTimer >= 0) {
-      clearTimeout(this.systemBarResyncTimer);
-      this.systemBarResyncTimer = -1;
-    }
-  }
-
-  private resyncSystemBar(): void {
-    if (this.disposed) {
-      return;
-    }
-    syncWindowSystemBarTheme(this.getUIContext(), this.focus.isDarkTheme());
-    this.clearSystemBarResyncTimer();
-    this.systemBarResyncTimer = setTimeout((): void => {
-      this.systemBarResyncTimer = -1;
-      if (!this.disposed) {
-        syncWindowSystemBarTheme(this.getUIContext(), this.focus.isDarkTheme());
-      }
-    }, 60);
+    this.runtime.dispose();
   }
 
   @Monitor('focus.pendingJumpSeq')
@@ -101,16 +71,15 @@ export struct SplitBenchShell {
     this.navPathStack.clear(false);
   }
 
-  @Monitor('bp.shellFormFactor')
-  onSidebarLayoutChanged(): void {
-    if (!this.disposed && this.bp.isTripleColumn) {
+  @Monitor('bp.shellFormFactor', 'focus.workspaceSheetOpen')
+  onWideLayoutStateChanged(): void {
+    if (this.runtime.isDisposed()) {
+      return;
+    }
+    if (this.bp.isTripleColumn) {
       this.focus.drawerOpen = false;
     }
-  }
-
-  @Monitor('focus.workspaceSheetOpen')
-  onWorkspaceSheetRequested(): void {
-    if (!this.disposed && this.bp.isWideSplitLayout && this.focus.workspaceSheetOpen) {
+    if (this.bp.isWideSplitLayout && this.focus.workspaceSheetOpen) {
       this.focus.workspacePanelVisible = true;
       this.focus.workspaceSheetOpen = false;
     }
@@ -142,24 +111,43 @@ export struct SplitBenchShell {
     syncSideChatForRealtimeChannelChange();
   }
 
-  private palette(): KimiColorPalette {
+  @Computed
+  get palette(): KimiColorPalette {
     return getKimiPalette(this.focus.isDarkTheme());
   }
 
+  @Computed
+  get activeSideChatDotColor(): string | undefined {
+    return this.runtime.sideChatDotColor(this.focus, this.palette);
+  }
+
+  @Computed
+  get workspacePanelWidth(): number {
+    return this.bp.isTripleColumn
+      ? Math.min(430, Math.round(this.bp.widthVp * 0.34))
+      : Math.min(400, Math.round(this.bp.widthVp * 0.42));
+  }
+
+  @Computed
+  get settingsModalWidth(): number {
+    return Math.min(580, Math.round(this.bp.widthVp * 0.72));
+  }
+
+  @Computed
+  get settingsModalHeight(): number {
+    return Math.min(580, Math.round(this.bp.heightVp * 0.84));
+  }
+
+  private canHostDrawer(): boolean {
+    return this.bp.isWideSplitLayout && !this.bp.isTripleColumn;
+  }
+
   private updateDrawerVisibility(open: boolean): void {
-    if (this.disposed || !this.bp.isWideSplitLayout || this.bp.isTripleColumn) {
-      return;
-    }
-    if (open && !this.focus.drawerOpen) {
-      dismissDrawerKeyboard(this.getUIContext());
-    }
-    this.focus.drawerOpen = open;
+    this.runtime.updateDrawer(this.getUIContext(), this.focus, open, (): boolean => this.canHostDrawer());
   }
 
   private toggleDrawer(open: boolean): void {
-    this.getUIContext().animateTo({ curve: MotionCurves.springGesture() }, () => {
-      this.updateDrawerVisibility(open);
-    });
+    this.runtime.animateDrawer(this.getUIContext(), this.focus, open, (): boolean => this.canHostDrawer());
   }
 
   private toggleWorkspacePanel(): void {
@@ -189,34 +177,10 @@ export struct SplitBenchShell {
     });
   }
 
-  private openSideChatModal(): void {
-    this.focus.drawerOpen = false;
-    this.getUIContext().animateTo({ curve: MotionCurves.springSheet() }, () => {
-      this.focus.openSideChatModal();
-    });
-  }
-
-  private closeSideChatModal(): void {
-    this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
-      this.focus.closeSideChatModal();
-    });
-  }
-
-  private closeSubagentModal(): void {
-    this.getUIContext().animateTo({ curve: MotionCurves.springMicro() }, () => {
-      this.focus.closeSubagentModal(false);
-    });
-  }
-
   private openFeatureRoute(routeName: string): void {
-    this.focus.drawerOpen = false;
-    this.focus.debugPanelExpanded = false;
     // 设置模态窗保持在路由下层存活：从「关于/设备详情」返回时用户仍停留在原来的设置分组，
     // 不会因为一次二级跳转被迫退出设置。
-    this.navPathStack.pushDestinationByName(routeName, undefined, true)
-      .catch((err: BusinessError) => {
-        hilog.error(0x0000, 'KimiSplitShell', 'pushDestinationByName(%{public}s) failed: %{public}d %{public}s', routeName, err.code, err.message);
-      });
+    this.runtime.openFeatureRoute(this.navPathStack, this.focus, routeName, 'KimiSplitShell', false);
   }
 
   private openSessionInfo(): void {
@@ -227,72 +191,19 @@ export struct SplitBenchShell {
     return this.focus.workspacePanelVisible ? '隐藏工作区' : '打开工作区';
   }
 
-  private openPrimarySubagentModal(): void {
-    if (this.focus.activeSessionPrimarySubagentId.length === 0) {
-      return;
-    }
-    this.getUIContext().animateTo({ curve: MotionCurves.springSheet() }, () => {
-      this.focus.openWorkspaceTasks(false);
-      this.focus.openSubagentModal(
-        this.focus.activeSessionPrimarySubagentId,
-        this.focus.activeSessionPrimarySubagentTitle
-      );
-    });
-  }
-
-  private resolveSubagentMenuLabel(): string {
-    const total: number = this.focus.activeSessionSubagentCount;
-    const running: number = this.focus.activeSessionRunningSubagentCount;
-    if (running > 0) {
-      return `子代理 (${running}/${total} 运行)`;
-    }
-    if (total > 0) {
-      return `子代理 (${total})`;
-    }
-    return '子代理 (暂无)';
-  }
-
   @Builder
   private renderTopMoreMenu(): void {
-    Menu() {
-      MenuItem({
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.person_2')).fontSize(16),
-        content: this.resolveSubagentMenuLabel()
-      })
-        .enabled(this.focus.activeSessionId.length > 0 && this.focus.activeSessionSubagentCount > 0)
-        .onClick(() => {
-          this.openPrimarySubagentModal();
-        })
-      MenuItem({
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.info_circle')).fontSize(16),
-        content: '会话详情'
-      })
-        .enabled(this.focus.activeSessionId.length > 0)
-        .onClick(() => {
-          this.openSessionInfo();
-        })
-      MenuItem({
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.arrow_triangle_divide')).fontSize(16),
-        content: '分叉会话'
-      })
-        .enabled(this.focus.activeSessionId.length > 0)
-        .onClick(() => {
-          void runSessionMenuAction(this.getUIContext(), this.focus, 'fork');
-        })
-      MenuItem({
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.doc_text')).fontSize(16),
-        content: '导出记录'
-      })
-        .enabled(this.focus.activeSessionId.length > 0)
-        .onClick(() => {
-          void runSessionMenuAction(this.getUIContext(), this.focus, 'export');
-        })
-    }
-    .font({
-      size: scaleChromeFontSize(KimiTypography.BODY, this.prefs.appFontScale),
-      weight: FontWeight.Regular
-    })
-    .width(168)
+    buildShellTopMoreMenu({
+      ui: this.getUIContext(),
+      focus: this.focus,
+      prefs: this.prefs,
+      runtime: this.runtime,
+      menuWidth: 168,
+      showSideChatItem: false,
+      onOpenSessionInfo: () => {
+        this.openSessionInfo();
+      }
+    });
   }
 
   @Builder
@@ -302,7 +213,7 @@ export struct SplitBenchShell {
         Button() {
           SymbolGlyph($r('sys.symbol.line_3_horizontal'))
             .fontSize(18)
-            .fontColor([this.palette().textPrimary])
+            .fontColor([this.palette.textPrimary])
         }
         .type(ButtonType.Circle)
         .width(34)
@@ -314,45 +225,13 @@ export struct SplitBenchShell {
         })
       }
 
-      Row() {
-        Row({ space: 5 }) {
-          if (this.focus.connectionHealth === ConnectionHealthState.HOST_SLEEPING) {
-            Row()
-              .width(7)
-              .height(7)
-              .borderRadius(4)
-              .backgroundColor(this.palette().warningAmber)
-              .flexShrink(0)
-          }
-          Text(shellSessionTitle(this.focus))
-            .fontSize(scaleChromeFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
-            .fontWeight(600)
-            .fontColor(this.palette().textPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ minWidth: 0 })
-            .flexShrink(1)
-
-          if (this.focus.activeSessionId.length > 0) {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(11)
-              .fontColor([this.palette().textTertiary])
-              .flexShrink(0)
-          }
-        }
-        .constraintSize({ minHeight: 36, maxWidth: '100%' })
-        .padding({ left: 2, right: 6 })
-        .borderRadius(KimiRadius.XS)
-        .alignItems(VerticalAlign.Center)
-        .enabled(this.focus.activeSessionId.length > 0)
-        .accessibilityText(this.focus.activeSessionId.length > 0 ? '查看会话信息与上下文' : '未选择会话')
-        .onClick(() => {
+      buildShellSessionTitleRow({
+        focus: this.focus,
+        prefs: this.prefs,
+        onOpenInfo: () => {
           this.openSessionInfo();
-        })
-      }
-      .layoutWeight(1)
-      .alignItems(VerticalAlign.Center)
-      .justifyContent(FlexAlign.Start)
+        }
+      })
 
       Button() {
         Row({ space: 5 }) {
@@ -361,21 +240,21 @@ export struct SplitBenchShell {
             : $r('sys.symbol.folder'))
             .fontSize(15)
             .fontColor([this.focus.workspacePanelVisible
-              ? this.palette().accentBlue
-              : this.palette().textPrimary])
+              ? this.palette.accentBlue
+              : this.palette.textPrimary])
           Text(this.workspaceToggleLabel())
             .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
             .fontColor(this.focus.workspacePanelVisible
-              ? this.palette().accentBlue
-              : this.palette().textPrimary)
+              ? this.palette.accentBlue
+              : this.palette.textPrimary)
         }
       }
       .height(32)
       .padding({ left: 12, right: 12 })
       .borderRadius(KimiRadius.PILL)
       .backgroundColor(this.focus.workspacePanelVisible
-        ? this.palette().accentBlueSoft
-        : this.palette().surfaceSubtle)
+        ? this.palette.accentBlueSoft
+        : this.palette.surfaceSubtle)
       .accessibilityText(this.focus.workspacePanelVisible ? '收起右侧工作区' : '展开右侧工作区')
       .onClick(() => {
         this.toggleWorkspacePanel();
@@ -385,18 +264,16 @@ export struct SplitBenchShell {
         Row({ space: 5 }) {
           SymbolGlyph($r('sys.symbol.message_on_message'))
             .fontSize(15)
-            .fontColor([this.palette().textPrimary])
+            .fontColor([this.palette.textPrimary])
           Text('侧边提问')
             .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
-            .fontColor(this.palette().textPrimary)
-          if (this.focus.activeSideChatGenerating || this.focus.activeSideChatHasContent) {
+            .fontColor(this.palette.textPrimary)
+          if (this.activeSideChatDotColor !== undefined) {
             Row()
               .width(6)
               .height(6)
               .borderRadius(3)
-              .backgroundColor(this.focus.activeSideChatGenerating
-                ? this.palette().accentBlue
-                : this.palette().statusNeutral)
+              .backgroundColor(this.activeSideChatDotColor)
               .flexShrink(0)
           }
         }
@@ -404,17 +281,24 @@ export struct SplitBenchShell {
       .height(32)
       .padding({ left: 12, right: 12 })
       .borderRadius(KimiRadius.PILL)
-      .backgroundColor(this.palette().surfaceSubtle)
+      .backgroundColor(this.palette.surfaceSubtle)
       .enabled(this.focus.activeSessionId.length > 0)
       .opacity(this.focus.activeSessionId.length > 0 ? 1 : 0.45)
       .onClick(() => {
-        this.openSideChatModal();
+        this.focus.debugPanelExpanded = false;
+        this.runtime.openSideChat(this.getUIContext(), this.focus);
       })
+
+      if (this.focus.debugOverlayVisible && this.focus.isDemoMode) {
+        DebugScenarioOverlay({
+          mode: 'inline_trigger'
+        })
+      }
 
       Button() {
         SymbolGlyph($r('sys.symbol.more'))
           .fontSize(18)
-          .fontColor([this.palette().textPrimary])
+          .fontColor([this.palette.textPrimary])
       }
       .type(ButtonType.Circle)
       .width(34)
@@ -430,8 +314,8 @@ export struct SplitBenchShell {
       top: Math.max(8, this.bp.topSafeAreaVp + 4),
       bottom: 8
     })
-    .backgroundColor(this.palette().canvasBg)
-    .border({ width: { bottom: 0.5 }, color: this.palette().borderHairline })
+    .backgroundColor(this.palette.canvasBg)
+    .border({ width: { bottom: 0.5 }, color: this.palette.borderHairline })
   }
 
   @Builder
@@ -455,11 +339,6 @@ export struct SplitBenchShell {
   }
 
   @Builder
-  private renderBtwMarkdown(item: TurnItemState): void {
-    SideChatMarkdownHost({ item: item })
-  }
-
-  @Builder
   private renderWorkbenchColumns(): void {
     Column() {
       this.renderTopCommandBar();
@@ -475,8 +354,8 @@ export struct SplitBenchShell {
           }
           .width(284)
           .height('100%')
-          .backgroundColor(this.palette().sidebarBg)
-          .border({ width: { right: 0.5 }, color: this.palette().borderHairline })
+          .backgroundColor(this.palette.sidebarBg)
+          .border({ width: { right: 0.5 }, color: this.palette.borderHairline })
         }
 
         Column() {
@@ -492,7 +371,7 @@ export struct SplitBenchShell {
         }
         .layoutWeight(1)
         .height('100%')
-        .backgroundColor(this.palette().canvasBg)
+        .backgroundColor(this.palette.canvasBg)
 
         if (this.focus.workspacePanelVisible) {
           Column() {
@@ -505,12 +384,10 @@ export struct SplitBenchShell {
             })
               .layoutWeight(1)
           }
-          .width(this.bp.isTripleColumn
-            ? Math.min(430, Math.round(this.bp.widthVp * 0.34))
-            : Math.min(400, Math.round(this.bp.widthVp * 0.42)))
+          .width(this.workspacePanelWidth)
           .height('100%')
-          .backgroundColor(this.palette().canvasBg)
-          .border({ width: { left: 0.5 }, color: this.palette().borderHairline })
+          .backgroundColor(this.palette.canvasBg)
+          .border({ width: { left: 0.5 }, color: this.palette.borderHairline })
         }
       }
       .width('100%')
@@ -518,7 +395,7 @@ export struct SplitBenchShell {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette().canvasBg)
+    .backgroundColor(this.palette.canvasBg)
   }
 
   @Builder
@@ -526,12 +403,20 @@ export struct SplitBenchShell {
     Stack({ alignContent: Alignment.Center }) {
       this.renderWorkbenchColumns();
 
+      if (this.focus.debugOverlayVisible && this.focus.isDemoMode && this.focus.debugPanelExpanded) {
+        DebugScenarioOverlay({
+          mode: 'panel_only',
+          panelTopMarginVp: Math.max(8, this.bp.topSafeAreaVp + 4) +
+            (this.focus.workspacePanelVisible ? 104 : 46)
+        })
+      }
+
       if (this.focus.settingsModalOpen) {
         Stack({ alignContent: Alignment.Center }) {
           Column()
             .width('100%')
             .height('100%')
-            .backgroundColor(this.palette().scrimOverlay)
+            .backgroundColor(this.palette.scrimOverlay)
             .onClick(() => {
               this.closeSettingsModal();
             })
@@ -541,13 +426,13 @@ export struct SplitBenchShell {
               Text('设置')
                 .fontSize(scaleChromeFontSize(KimiTypography.TITLE_MD, this.prefs.appFontScale))
                 .fontWeight(600)
-                .fontColor(this.palette().textPrimary)
+                .fontColor(this.palette.textPrimary)
                 .layoutWeight(1)
               Button('完成')
                 .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette().primaryOnBrand)
-                .backgroundColor(this.palette().primaryBrand)
+                .fontColor(this.palette.primaryOnBrand)
+                .backgroundColor(this.palette.primaryBrand)
                 .borderRadius(KimiRadius.PILL)
                 .height(30)
                 .padding({ left: 14, right: 14 })
@@ -557,7 +442,7 @@ export struct SplitBenchShell {
             }
             .width('100%')
             .padding({ left: KimiSpacing.LG, right: KimiSpacing.LG, top: KimiSpacing.MD, bottom: KimiSpacing.SM })
-            .border({ width: { bottom: 0.5 }, color: this.palette().borderHairline })
+            .border({ width: { bottom: 0.5 }, color: this.palette.borderHairline })
 
             SettingsCenterPanel({
               bottomReserveVp: KimiSpacing.LG,
@@ -574,8 +459,8 @@ export struct SplitBenchShell {
             })
               .layoutWeight(1)
           }
-          .width(Math.min(580, Math.round(this.bp.widthVp * 0.72)))
-          .height(Math.min(580, Math.round(this.bp.heightVp * 0.84)))
+          .width(this.settingsModalWidth)
+          .height(this.settingsModalHeight)
           .clip(true)
           .attributeModifier(new FloatingSurfaceModifier(
             MaterialGate.parseTier(this.focus.materialTier),
@@ -592,39 +477,20 @@ export struct SplitBenchShell {
         )
       }
 
-      if (this.focus.sideChatModalOpen) {
-        SideChatBtwModal({
-          currentModel: this.chatController.runtime.model,
-          currentThinking: this.chatController.runtime.thinking,
-          currentPermissionMode: this.chatController.runtime.permissionMode,
-          renderItemMarkdown: (item: TurnItemState): void => {
-            this.renderBtwMarkdown(item);
-          },
-          onClose: () => {
-            this.closeSideChatModal();
-          }
-        })
-          .transition(
-            TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
-              .animation({ curve: MotionCurves.springSheet() })
-          )
-      }
-
-      if (this.focus.subagentModalOpen) {
-        SubagentDetailModal({
-          onClose: () => {
-            this.closeSubagentModal();
-          }
-        })
-          .transition(
-            TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
-              .animation({ curve: MotionCurves.springSheet() })
-          )
-      }
+      renderShellOverlays({
+        focus: this.focus,
+        chatController: this.chatController,
+        onCloseSideChat: () => {
+          this.runtime.closeSideChat(this.getUIContext(), this.focus);
+        },
+        onCloseSubagent: () => {
+          this.runtime.closeSubagent(this.getUIContext(), this.focus, false);
+        }
+      })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette().canvasBg)
+    .backgroundColor(this.palette.canvasBg)
   }
 
   @Builder
@@ -644,8 +510,8 @@ export struct SplitBenchShell {
         minSideBarWidth: 260,
         maxSideBarWidth: 340,
         minContentWidth: 480,
-        sideBarColor: this.palette().sidebarBg,
-        contentColor: this.palette().canvasBg,
+        sideBarColor: this.palette.sidebarBg,
+        contentColor: this.palette.canvasBg,
         contentAreaMask: true,
         autoHide: true,
         isSideBarBlur: this.focus.materialTier !== 'NONE',
@@ -668,12 +534,12 @@ export struct SplitBenchShell {
             }
             .width(300)
             .height('100%')
-            .backgroundColor(this.palette().sidebarBg)
+            .backgroundColor(this.palette.sidebarBg)
 
             Blank()
               .layoutWeight(1)
               .height('100%')
-              .backgroundColor(this.palette().scrimOverlay)
+              .backgroundColor(this.palette.scrimOverlay)
               .onClick(() => {
                 this.toggleDrawer(false);
               })
@@ -697,10 +563,10 @@ export struct SplitBenchShell {
       .mode(NavigationMode.Stack)
       .hideTitleBar(true)
       .titleBar(MaterialGate.buildHdsHiddenTitleBarOptions(
-        this.palette(),
+        this.palette,
         this.bp.isFloatingWindow ? 'NONE' : this.focus.materialTier
       ))
-      .backgroundColor(this.palette().canvasBg)
+      .backgroundColor(this.palette.canvasBg)
       .width('100%')
       .height('100%')
     } else {
@@ -709,7 +575,7 @@ export struct SplitBenchShell {
       }
       .mode(NavigationMode.Stack)
       .hideTitleBar(true)
-      .backgroundColor(this.palette().canvasBg)
+      .backgroundColor(this.palette.canvasBg)
       .width('100%')
       .height('100%')
     }

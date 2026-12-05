@@ -8,3 +8,4 @@ export * from './SettingsAndCatalogModels';
 export * from './WsProtocolFrames';
 export * from './ContextInspectorModels';
 export * from './SmartUiModels';
+export * from './DomainLabels';

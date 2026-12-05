@@ -665,22 +665,17 @@ export struct DevicesSidebarPanel {
     this.saveSidebarCache();
   }
 
-  @Monitor('focus.lastWorkspaceMutationSeq')
-  onWorkspaceMutation(): void {
+  @Monitor('focus.lastWorkspaceMutationSeq', 'focus.lastHostMutationSeq')
+  onCatalogMutation(monitor: IMonitor): void {
     if (this.monitorSuppressed) {
       return;
     }
-    // 工作区事件只影响分组与名称，不必把设备、SSH 与会话一起重拉。
-    this.pendingWorkspacesReload = true;
-    this.scheduleReload();
-  }
-
-  @Monitor('focus.lastHostMutationSeq')
-  onHostMutation(): void {
-    if (this.monitorSuppressed) {
-      return;
+    if (monitor.dirty.includes('focus.lastWorkspaceMutationSeq')) {
+      this.pendingWorkspacesReload = true;
     }
-    this.pendingHostsReload = true;
+    if (monitor.dirty.includes('focus.lastHostMutationSeq')) {
+      this.pendingHostsReload = true;
+    }
     this.scheduleReload();
   }
 
@@ -719,32 +714,22 @@ export struct DevicesSidebarPanel {
     this.requestFullReload();
   }
 
-  @Monitor('focus.drawerOpen')
-  onDrawerOpenChanged(): void {
-    this.drawerMotionAt = Date.now();
-    if (this.focus.drawerOpen && !this.disposed && !this.isSignedOut() && this.canQueryTarget()) {
+  @Monitor('focus.drawerOpen', 'focus.appInForeground', 'focus.connectionHealth')
+  onVisibilityOrHealthChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('focus.drawerOpen')) {
+      this.drawerMotionAt = Date.now();
+    }
+    const canRefresh: boolean = !this.disposed && !this.isSignedOut() && this.canQueryTarget();
+    const shouldReloadSessions: boolean =
+      (monitor.dirty.includes('focus.drawerOpen') && this.focus.drawerOpen) ||
+      (monitor.dirty.includes('focus.appInForeground') && this.focus.appInForeground) ||
+      (monitor.dirty.includes('focus.connectionHealth') && this.focus.connectionHealth === ConnectionHealthState.ONLINE);
+    if (shouldReloadSessions && canRefresh) {
       this.pendingSessionsReload = true;
       this.scheduleReload();
       return;
     }
-    if (this.reloadTimer !== -1) {
-      this.scheduleReload();
-    }
-  }
-
-  @Monitor('focus.appInForeground')
-  onAppForegroundChanged(): void {
-    if (this.focus.appInForeground && !this.disposed && !this.isSignedOut() && this.canQueryTarget()) {
-      this.pendingSessionsReload = true;
-      this.scheduleReload();
-    }
-  }
-
-  @Monitor('focus.connectionHealth')
-  onConnectionHealthChanged(): void {
-    if (this.focus.connectionHealth === ConnectionHealthState.ONLINE &&
-      !this.disposed && !this.isSignedOut() && this.canQueryTarget()) {
-      this.pendingSessionsReload = true;
+    if (monitor.dirty.includes('focus.drawerOpen') && this.reloadTimer !== -1) {
       this.scheduleReload();
     }
   }
@@ -3001,49 +2986,56 @@ export struct DevicesSidebarPanel {
         List({ space: 1 }) {
           // 键只由稳定 id（含页签作用域）决定；行对象按键原地对账并全部做成 @Trace，
           // 因此复用节点时标题、计数、折叠态与选中态都会跟着刷新，而整表不重建。
-          ForEach(this.rows, (row: SidebarListRow) => {
-            if (row.kind === 'pinned_header') {
-              ListItem() {
-                PinnedMarkerRow({ row: row, focus: this.focus, fontScale: this.prefs.appFontScale })
-              }
-              .width('100%')
-            } else if (row.kind === 'group_header') {
-              ListItem() {
-                ProjectGroupHeader({
-                  row: row,
-                  focus: this.focus,
-                  fontScale: this.prefs.appFontScale,
-                  showActions: this.filterTab === 'active',
-                  canMoveUp: this.filterTab === 'active' && this.canMoveProject(row.workspaceKey, -1),
-                  canMoveDown: this.filterTab === 'active' && this.canMoveProject(row.workspaceKey, 1),
-                  onToggle: () => {
-                    this.toggleWorkspace(row.workspaceKey);
+          Repeat<SidebarListRow>(this.rows)
+            .each((repeatItem: RepeatItem<SidebarListRow>) => {
+              if (repeatItem.item.kind === 'pinned_header') {
+                ListItem() {
+                  PinnedMarkerRow({ row: repeatItem.item, focus: this.focus, fontScale: this.prefs.appFontScale })
+                }
+                .width('100%')
+              } else if (repeatItem.item.kind === 'group_header') {
+                ListItem() {
+                  ProjectGroupHeader({
+                    row: repeatItem.item,
+                    focus: this.focus,
+                    fontScale: this.prefs.appFontScale,
+                    showActions: this.filterTab === 'active',
+                    canMoveUp: this.filterTab === 'active' && this.canMoveProject(repeatItem.item.workspaceKey, -1),
+                    canMoveDown: this.filterTab === 'active' && this.canMoveProject(repeatItem.item.workspaceKey, 1),
+                    onToggle: () => {
+                      this.toggleWorkspace(repeatItem.item.workspaceKey);
+                    },
+                    onTogglePin: () => {
+                      this.toggleProjectPin(
+                        repeatItem.item.workspaceKey,
+                        repeatItem.item.workspaceId,
+                        repeatItem.item.headerHostId
+                      );
+                    },
+                    onMove: (distance: number) => {
+                      this.moveProject(repeatItem.item.workspaceKey, distance);
+                    },
+                    onManageOrder: () => {
+                      this.openSheet('workspace_sort');
+                    }
+                  })
+                }
+                .width('100%')
+              } else {
+                ListItem() {
+                  this.renderSessionRow(repeatItem.item)
+                }
+                .width('100%')
+                .swipeAction({
+                  end: (): void => {
+                    this.renderSwipeEnd(repeatItem.item);
                   },
-                  onTogglePin: () => {
-                    this.toggleProjectPin(row.workspaceKey, row.workspaceId, row.headerHostId);
-                  },
-                  onMove: (distance: number) => {
-                    this.moveProject(row.workspaceKey, distance);
-                  },
-                  onManageOrder: () => {
-                    this.openSheet('workspace_sort');
-                  }
+                  edgeEffect: SwipeEdgeEffect.Spring
                 })
               }
-              .width('100%')
-            } else {
-              ListItem() {
-                this.renderSessionRow(row)
-              }
-              .width('100%')
-              .swipeAction({
-                end: (): void => {
-                  this.renderSwipeEnd(row);
-                },
-                edgeEffect: SwipeEdgeEffect.Spring
-              })
-            }
-          }, (row: SidebarListRow) => row.key)
+            })
+            .key((row: SidebarListRow) => row.key)
+            .virtualScroll({ totalCount: this.rows.length, reusable: false })
 
           if (this.currentTabHasMore() || this.currentTabLoadingMore() || this.currentTabLoadMoreError().length > 0) {
             ListItem() {

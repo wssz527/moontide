@@ -49,7 +49,14 @@ const virtualModules = {
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@kimi/core_network') {
-      return { url: new URL('models/SettingsAndCatalogModels.ets', networkRoot).href, shortCircuit: true };
+      const settingsModelsHref = new URL('models/SettingsAndCatalogModels.ets', networkRoot).href;
+      const domainLabelsHref = new URL('models/DomainLabels.ets', networkRoot).href;
+      return {
+        url: `data:text/javascript,${encodeURIComponent(
+          `export * from ${JSON.stringify(settingsModelsHref)};\nexport * from ${JSON.stringify(domainLabelsHref)};`
+        )}`,
+        shortCircuit: true
+      };
     }
     if (specifier === '@kimi/core_storage') {
       return { url: storageEndpointsUrl.href, shortCircuit: true };
@@ -92,9 +99,14 @@ const {
 const {
   anchorToSubpage,
   cloneMcpConfigWithEnabled,
+  dataSourceModeLabel,
   mcpEnabled,
+  nextSshHostId,
   parseSettingsSubpageId,
   parseThinkingEffortChoice,
+  permissionModeLabel,
+  relayRegionHost,
+  relayRegionLabel,
   settingsSubpageRoute,
   settingsSubpageTitle,
   thinkingEffortLabel
@@ -677,6 +689,47 @@ test('P2: formatQuotaResetHint formats local day/month/year timestamps and falls
   assert.equal(formatQuotaResetHint('   ', now), '');
   assert.equal(formatQuotaResetHint('invalid-date', now), '重置 invalid-date');
   assert.equal(formatQuotaResetHint('今天 18:09 重置', now), '今天 18:09 重置');
+});
+
+test('Wave 3B: SettingsUiTypes re-exports canonical domain labels, shared helpers, and single-source subpage/route hosts', () => {
+  assert.equal(permissionModeLabel('manual'), '始终询问');
+  assert.equal(permissionModeLabel('yolo'), '必要时询问');
+  assert.equal(permissionModeLabel('auto'), '完全自动');
+  assert.equal(permissionModeLabel('custom'), 'custom');
+  assert.equal(permissionModeLabel(''), '始终询问');
+
+  assert.equal(thinkingEffortLabel('custom-effort'), 'custom-effort');
+  assert.equal(thinkingEffortLabel(''), '默认');
+
+  assert.equal(relayRegionHost('mainland-cn'), 'code-rc.kimi.com');
+  assert.equal(relayRegionHost('global'), 'code-rc.kimi.ai');
+  assert.equal(relayRegionLabel('mainland-cn'), '国内');
+  assert.equal(relayRegionLabel('global'), '海外');
+
+  assert.equal(dataSourceModeLabel('live_relay'), '公网中转');
+  assert.equal(dataSourceModeLabel('live_local'), '局域网直连');
+  assert.equal(dataSourceModeLabel('mock_demo'), '示例演示');
+
+  assert.equal(nextSshHostId('GPU Box', []), 'ssh-gpu-box');
+  assert.equal(nextSshHostId('GPU Box', ['ssh-gpu-box', 'ssh-gpu-box-2']), 'ssh-gpu-box-3');
+
+  const uiTypesSource = readSettingsSource('src/main/ets/models/SettingsUiTypes.ets');
+  assert.match(uiTypesSource, /export\s*\{[\s\S]*permissionModeLabel[\s\S]*thinkingEffortLabel[\s\S]*\}\s*from\s*'@kimi\/core_network'/);
+  assert.doesNotMatch(uiTypesSource, /export\s+function\s+(permissionModeLabel|thinkingEffortLabel|relayRegionHost|relayRegionLabel)\b/);
+
+  const sessionMaintSource = readSettingsSource('src/main/ets/components/subpages/SessionMaintenanceSubpage.ets');
+  assert.doesNotMatch(sessionMaintSource, /captureRemoteSource\(\s*\)/);
+
+  const lifecycleSource = readSettingsSource('src/main/ets/components/common/SettingsSubpageLifecycle.ets');
+  assert.match(lifecycleSource, /captureRemoteSource\(undefined,\s*''\)/);
+
+  const centerRouteSource = readSettingsSource('src/main/ets/pages/SettingsCenterRoutePage.ets');
+  const aboutRouteSource = readSettingsSource('src/main/ets/pages/SettingsAboutRoutePage.ets');
+  const subpagesRouteSource = readSettingsSource('src/main/ets/pages/SettingsSubpagesRoutePage.ets');
+  for (const src of [centerRouteSource, aboutRouteSource, subpagesRouteSource]) {
+    assert.match(src, /SettingsRouteScaffold/);
+    assert.doesNotMatch(src, /HdsNavDestination/);
+  }
 });
 
 hooks.deregister();

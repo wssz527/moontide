@@ -39,13 +39,14 @@ function loadEts(file) {
 const network = {
   ...loadEts(path.join(networkModels, 'ConversationModels.ets')),
   ...loadEts(path.join(networkModels, 'SmartUiModels.ets')),
-  ...loadEts(path.join(networkModels, 'ChatQuoteModels.ets'))
+  ...loadEts(path.join(networkModels, 'ChatQuoteModels.ets')),
+  ...loadEts(path.join(networkModels, 'DomainLabels.ets'))
 };
 platform.set('@kimi/core_network', network);
 const { buildQuoteMarkdown, parseQuoteRefs, stripQuoteMarkers, sanitizeComposerProtocolText,
   extractComposerDisplayText, quoteChipLabel, QuoteRef, TurnItemState, ConversationTurnState } = network;
 const { buildRows, extractMentionPaths } = loadEts(path.join(chatModels, 'ChatRowModels.ets'));
-const { promptPreview } = loadEts(path.join(chatModels, 'ChatComposerModels.ets'));
+const { isVisibleRemotePrompt, promptContentPreview, promptPreview } = loadEts(path.join(chatModels, 'ChatComposerModels.ets'));
 const { buildMarkdownContextImage, classifyMarkdownImageSource } = loadEts(path.join(chatModels, 'ChatContextImages.ets'));
 const { ChatInlineRun, ChatTextLine, buildChatTextLines, formatLatexMath, splitChatText, stripAnsiCodes } =
   loadEts(path.join(chatModels, 'ChatTextSegments.ets'));
@@ -375,4 +376,37 @@ test('ordinary injected progress and unknown notices do not claim background tas
     ['notification', '后台任务已完成', 'info', '正在核对报告'],
     ['notification', '后台任务失败', 'error', '正在核对报告']
   ]);
+});
+
+test('empty internal remote prompts are hidden while metadata, attachments and skill text stay visible', () => {
+  const emptyInternal = { promptId: 'goal-1', status: 'queued', content: [] };
+  const blankText = { promptId: 'blank', status: 'queued', content: [{ type: 'text', text: ' \n\t ' }] };
+  const reminder = { promptId: 'rem', status: 'queued', content: [{ type: 'text', text: '<system-reminder>internal</system-reminder>' }] };
+  const taskNotice = {
+    promptId: 'task:bash-1:killed',
+    status: 'queued',
+    content: [{ type: 'text', text: '<notification id="task:bash-1:killed" category="task" type="task.killed">killed</notification>' }]
+  };
+  const emptyCron = { promptId: 'cron-empty', status: 'queued', content: [{ type: 'text', text: '<cron-fire cron="0 * * * *"></cron-fire>' }] };
+  for (const hidden of [emptyInternal, blankText, reminder, taskNotice, emptyCron]) {
+    assert.equal(promptPreview(hidden), '');
+    assert.equal(isVisibleRemotePrompt(hidden), false);
+  }
+  assert.equal(promptContentPreview([]), '');
+
+  const metadataSkill = { promptId: 'skill-1', status: 'queued', content: [], metadataRawJson: '{"display_text":"/review"}' };
+  assert.equal(promptPreview(metadataSkill), '/review');
+  assert.equal(isVisibleRemotePrompt(metadataSkill), true);
+
+  const imageOnly = { promptId: 'img-1', status: 'queued', content: [{ type: 'image', source: { kind: 'file', fileId: 'f1' }, name: 'shot.png' }] };
+  assert.equal(promptPreview(imageOnly), '（仅包含附件）');
+  assert.equal(isVisibleRemotePrompt(imageOnly), true);
+
+  const markdownAttachment = { promptId: 'att-1', status: 'queued', content: [{ type: 'text', text: `![shot](${attachmentScheme}up-1)` }] };
+  assert.equal(promptPreview(markdownAttachment), '（仅包含附件）');
+  assert.equal(isVisibleRemotePrompt(markdownAttachment), true);
+
+  const cronPrompt = { promptId: 'cron-1', status: 'queued', content: [{ type: 'text', text: '<cron-fire cron="0 * * * *"><prompt>整点巡检</prompt></cron-fire>' }] };
+  assert.equal(promptPreview(cronPrompt), '整点巡检');
+  assert.equal(isVisibleRemotePrompt(cronPrompt), true);
 });

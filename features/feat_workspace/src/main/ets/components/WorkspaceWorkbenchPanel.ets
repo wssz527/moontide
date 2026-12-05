@@ -141,29 +141,23 @@ export struct WorkspaceWorkbenchPanel {
     this.boundDataSource = undefined;
   }
 
-  @Monitor('focus.connectionHealth')
-  onConnectionHealthChanged(): void {
-    this.applyHealth(this.focus.connectionHealth);
-    this.backfillSleepReason();
-  }
-
-  @Monitor('focus.activeSessionId')
-  onActiveSessionChanged(): void {
-    this.refreshSleepingState();
-  }
-
-  @Monitor('focus.activeWorkspaceTab')
-  onActiveTabChanged(): void {
-    const index: number = workspaceTabIndex(this.focus.activeWorkspaceTab);
-    if (this.activeTabIndex !== index) {
-      this.activeTabIndex = index;
+  @Monitor('focus.connectionHealth', 'focus.activeSessionId', 'focus.activeWorkspaceTab', 'focus.lastScenarioEventSeq')
+  onWorkbenchStateChanged(monitor: IMonitor): void {
+    if (monitor.dirty.includes('focus.connectionHealth')) {
+      this.applyHealth(this.focus.connectionHealth);
+      this.backfillSleepReason();
     }
-    this.refreshSleepingState();
-  }
-
-  @Monitor('focus.lastScenarioEventSeq')
-  onScenarioEventChanged(): void {
-    this.refreshSleepingState();
+    if (monitor.dirty.includes('focus.activeWorkspaceTab')) {
+      const index: number = workspaceTabIndex(this.focus.activeWorkspaceTab);
+      if (this.activeTabIndex !== index) {
+        this.activeTabIndex = index;
+      }
+    }
+    if (monitor.dirty.includes('focus.activeSessionId') ||
+      monitor.dirty.includes('focus.activeWorkspaceTab') ||
+      monitor.dirty.includes('focus.lastScenarioEventSeq')) {
+      this.refreshSleepingState();
+    }
   }
 
   private backfillSleepReason(): void {

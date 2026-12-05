@@ -166,19 +166,25 @@ export struct ComposerActionSheet {
     this.skillQuery = this.initialSkillQuery;
   }
 
-  private rankedSkills(): RankedSkillSuggestion[] {
+  @Computed
+  get computedRankedSkills(): RankedSkillSuggestion[] {
     const recents: string[] = this.recentSkillIds.length > 0
       ? this.recentSkillIds
       : this.prefs.recentSkillIds;
     return rankAndFilterSkills(this.skills, this.skillQuery, recents);
   }
 
-  private visibleSkills(): RankedSkillSuggestion[] {
-    const ranked: RankedSkillSuggestion[] = this.rankedSkills();
+  @Computed
+  get computedVisibleSkills(): RankedSkillSuggestion[] {
+    const ranked: RankedSkillSuggestion[] = this.computedRankedSkills;
     if (this.skillQuery.trim().length > 0 || this.skillsExpanded || ranked.length <= SKILL_PREVIEW_COUNT) {
       return ranked;
     }
     return ranked.slice(0, SKILL_PREVIEW_COUNT);
+  }
+
+  private visibleSkills(): RankedSkillSuggestion[] {
+    return this.computedVisibleSkills;
   }
 
   private hiddenSkillCount(): number {
@@ -429,7 +435,7 @@ export struct ComposerActionSheet {
         Text(this.skillsLoading
           ? '加载中…'
           : (this.skillQuery.trim().length > 0
-            ? `${this.rankedSkills().length}/${this.skills.length} 个`
+            ? `${this.computedRankedSkills.length}/${this.skills.length} 个`
             : `${this.skills.length} 个`))
           .fontSize(scaleChromeFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
           .fontColor(this.palette().textTertiary)

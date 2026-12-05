@@ -1,4 +1,3 @@
-import { image } from '@kit.ImageKit';
 import {
   KimiRadiusScale,
   KimiSpacing,
@@ -7,16 +6,14 @@ import {
   scaleChromeFontSize,
   scaleFontSize
 } from '@kimi/core_design';
-import { DataSourceProvider, RemoteSourceSnapshot } from '@kimi/core_network';
 import { AppPreferencesStore, getAppPreferencesStore } from '@kimi/core_storage';
 import {
   ChatContextImageItem,
   contextImageSourceLabel
 } from '../../models/ChatContextImages';
 import {
-  CachedPixelMapEntry,
-  acquireContextImagePixelMap,
-  releaseContextImagePixelMap
+  ContextImageLoader,
+  contextImageDisplayTitle
 } from '../cards/ContextImageThumbnail';
 
 const DOUBLE_TAP_ZOOM_SCALE: number = 2.2;
@@ -31,82 +28,33 @@ struct ContextImageGallerySlide {
   @Param onZoomChanged?: (zoomed: boolean) => void = undefined;
 
   @Local private prefs: AppPreferencesStore = getAppPreferencesStore();
-  @Local private pixelMap?: image.PixelMap = undefined;
-  @Local private loading: boolean = false;
-  @Local private externalFailed: boolean = false;
   @Local private scaleValue: number = MIN_ZOOM_SCALE;
   @Local private offsetX: number = 0;
   @Local private offsetY: number = 0;
 
-  private cacheEntry?: CachedPixelMapEntry = undefined;
-  private loadSeq: number = 0;
-  private disposed: boolean = false;
+  private readonly loader: ContextImageLoader = new ContextImageLoader();
   private pinchBaseScale: number = MIN_ZOOM_SCALE;
   private panBaseX: number = 0;
   private panBaseY: number = 0;
 
   aboutToAppear(): void {
-    this.disposed = false;
-    void this.loadSlideImage();
+    void this.loader.load(this.item);
   }
 
   aboutToDisappear(): void {
-    this.disposed = true;
-    this.loadSeq += 1;
-    this.releaseLoadedEntry();
+    this.loader.dispose();
   }
 
   @Monitor('item')
   onItemChanged(): void {
     this.resetZoom(false);
-    void this.loadSlideImage();
+    void this.loader.load(this.item);
   }
 
   @Monitor('isActive')
   onActiveChanged(): void {
     if (!this.isActive && this.scaleValue > MIN_ZOOM_SCALE) {
       this.resetZoom(false);
-    }
-  }
-
-  private releaseLoadedEntry(): void {
-    if (this.cacheEntry !== undefined) {
-      releaseContextImagePixelMap(this.cacheEntry);
-      this.cacheEntry = undefined;
-    }
-    this.pixelMap = undefined;
-  }
-
-  private async loadSlideImage(): Promise<void> {
-    const seq: number = ++this.loadSeq;
-    this.externalFailed = false;
-    this.releaseLoadedEntry();
-
-    if (this.item.sourceKind === 'external_url') {
-      this.loading = false;
-      return;
-    }
-
-    const snapshot: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(
-      this.item.sessionId, this.item.hostId
-    );
-    this.loading = true;
-    try {
-      const entry: CachedPixelMapEntry | undefined = await acquireContextImagePixelMap(this.item, snapshot);
-      if (this.disposed || seq !== this.loadSeq) {
-        releaseContextImagePixelMap(entry);
-        return;
-      }
-      this.cacheEntry = entry;
-      this.pixelMap = entry?.pixelMap;
-    } catch (_err) {
-      if (!this.disposed && seq === this.loadSeq) {
-        this.pixelMap = undefined;
-      }
-    } finally {
-      if (!this.disposed && seq === this.loadSeq) {
-        this.loading = false;
-      }
     }
   }
 
@@ -141,13 +89,7 @@ struct ContextImageGallerySlide {
   }
 
   private displayTitle(): string {
-    if (this.item.title.length > 0) {
-      return this.item.title;
-    }
-    if (this.item.filePath.length > 0) {
-      return this.item.filePath;
-    }
-    return this.item.src.length > 0 ? this.item.src : '图片';
+    return contextImageDisplayTitle(this.item);
   }
 
   private detailSubtitle(): string {
@@ -188,7 +130,7 @@ struct ContextImageGallerySlide {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.item.sourceKind === 'external_url' && this.item.src.length > 0 && !this.externalFailed) {
+      if (this.item.sourceKind === 'external_url' && this.item.src.length > 0 && !this.loader.externalFailed) {
         Image(this.item.src)
           .width('100%')
           .height('100%')
@@ -196,16 +138,16 @@ struct ContextImageGallerySlide {
           .scale({ x: this.scaleValue, y: this.scaleValue })
           .translate({ x: this.offsetX, y: this.offsetY })
           .onError(() => {
-            this.externalFailed = true;
+            this.loader.externalFailed = true;
           })
-      } else if (this.pixelMap !== undefined) {
-        Image(this.pixelMap)
+      } else if (this.loader.pixelMap !== undefined) {
+        Image(this.loader.pixelMap)
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Contain)
           .scale({ x: this.scaleValue, y: this.scaleValue })
           .translate({ x: this.offsetX, y: this.offsetY })
-      } else if (this.loading) {
+      } else if (this.loader.loading) {
         Column({ space: 10 }) {
           LoadingProgress()
             .width(28)

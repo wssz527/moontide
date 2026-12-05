@@ -17,10 +17,7 @@ import {
   IRemoteDataSource,
   ModelAliasItem,
   OAuthUsageResult,
-  OAuthUserInfo,
-  OAuthUserInfoResult,
   RcDevice,
-  RelayUserProfile,
   RemoteSourceSnapshot,
   SettingsSectionAnchor,
   WorkspaceFocusStore
@@ -35,7 +32,7 @@ import {
   SettingsTone
 } from '../models/SettingsUiTypes';
 import { readInstalledAppVersion } from '../models/AppUpdate';
-import { AsyncSlot, SettingsReloadCoalescer, SETTINGS_RELOAD_MERGE_WINDOW_MS } from '../models/SettingsLoadSupport';
+import { AsyncSlot } from '../models/SettingsLoadSupport';
 import { buildSettingsScopeKey, updateCachedSettingsScope } from '../models/SettingsSubpageSessionCache';
 import { SettingsStatusBadge } from './common/SettingsPrimitives';
 import {
@@ -44,21 +41,18 @@ import {
   SettingsGroupedCard,
   SettingsModalBackHeader,
   SettingsNavItemRow,
-  SettingsRowDivider
+  SettingsRowDivider,
+  SettingsScrollPage
 } from './common/SettingsNativeRows';
+import {
+  fetchAccountIdentity,
+  fillAsyncSlot,
+  ResolvedAccountIdentity,
+  SettingsPageState
+} from './common/SettingsSubpageLifecycle';
+import { SettingsSubpageHost } from './common/SettingsSubpageHost';
 import { SettingsPhonePreferencesSections } from './SettingsPhonePreferencesSections';
 import { SettingsMcpFoldCard } from './SettingsMcpFoldCard';
-import { AccountQuotaSubpage } from './subpages/AccountQuotaSubpage';
-import { AboutSubpage } from './subpages/AboutSubpage';
-import { FeedbackSubpage } from './subpages/FeedbackSubpage';
-import { LegalDocumentSubpage } from './subpages/LegalDocumentSubpage';
-import { DeveloperOptionsSubpage } from './subpages/DeveloperOptionsSubpage';
-import { NewSessionDefaultsSubpage } from './subpages/NewSessionDefaultsSubpage';
-import { ModelSelectionSubpage } from './subpages/ModelSelectionSubpage';
-import { ProvidersSubpage } from './subpages/ProvidersSubpage';
-import { DevicesSshSubpage } from './subpages/DevicesSshSubpage';
-import { SshHostEditorSubpage } from './subpages/SshHostEditorSubpage';
-import { SessionMaintenanceSubpage } from './subpages/SessionMaintenanceSubpage';
 
 type SettingsModalPopHandler = () => boolean;
 let activeSettingsModalPopHandler: SettingsModalPopHandler | undefined = undefined;
@@ -119,19 +113,51 @@ export struct SettingsCenterPanel {
   private readonly homeScroller: Scroller = new Scroller();
   private readonly versionName: string = readInstalledAppVersion().versionName;
   private readonly modalPopHandler: SettingsModalPopHandler = (): boolean => this.popModalSubpage();
-  private loadToken: number = 0;
-  private disposed: boolean = false;
-  private summaryReload: SettingsReloadCoalescer = new SettingsReloadCoalescer(
-    SETTINGS_RELOAD_MERGE_WINDOW_MS,
-    (): void => {
-      void this.loadSummaries();
-    }
-  );
+  private readonly page: SettingsPageState = new SettingsPageState((_silent: boolean): void => {
+    void this.loadSummaries();
+  });
 
   private extensionsScrollTimer: number = -1;
   private appearanceScrollTimer: number = -1;
   private deferredSubpageTimer: number = -1;
   private accountCardHeightVp: number = 0;
+
+  @Computed
+  get palette(): KimiColorPalette {
+    return getKimiPalette(this.focus.isDarkTheme());
+  }
+
+  @Computed
+  get defaultsRowValue(): string {
+    if (this.summary.modelsFailed) {
+      return '加载失败';
+    }
+    if (this.summary.loading && this.summary.defaultModelLabel.length === 0) {
+      return '同步中…';
+    }
+    return this.summary.defaultModelLabel;
+  }
+
+  @Computed
+  get devicesRowValue(): string {
+    if (this.summary.devicesFailed) {
+      return '加载失败';
+    }
+    if (this.summary.loading && this.summary.devicesSummary.length === 0) {
+      return '同步中…';
+    }
+    return this.summary.devicesSummary;
+  }
+
+  @Computed
+  get accountSubtitleText(): string {
+    if (this.summary.quotaSummary.length > 0) {
+      return this.summary.subtitleHint.length > 0
+        ? `${this.summary.subtitleHint} · ${this.summary.quotaSummary}`
+        : this.summary.quotaSummary;
+    }
+    return this.summary.subtitleHint;
+  }
 
   private clearNavigationTimers(): void {
     if (this.extensionsScrollTimer >= 0) {
@@ -148,27 +174,20 @@ export struct SettingsCenterPanel {
     }
   }
 
-  private palette(): KimiColorPalette {
-    return getKimiPalette(this.focus.isDarkTheme());
-  }
-
   aboutToAppear(): void {
-    this.disposed = false;
     if (this.isModalMode) {
       activeSettingsModalPopHandler = this.modalPopHandler;
     }
-    void this.loadSummaries();
+    this.page.appear();
     this.consumeTargetSection(true);
   }
 
   aboutToDisappear(): void {
-    this.disposed = true;
     this.clearNavigationTimers();
     if (activeSettingsModalPopHandler === this.modalPopHandler) {
       activeSettingsModalPopHandler = undefined;
     }
-    this.loadToken += 1;
-    this.summaryReload.cancel();
+    this.page.disappear();
   }
 
   @Monitor('focus.settingsTargetSection')
@@ -180,8 +199,7 @@ export struct SettingsCenterPanel {
     'focus.lastScenarioEventSeq', 'focus.lastHostMutationSeq', 'focus.lastCapabilityMutationSeq',
     'focus.activeRelayRegion', 'focus.activeDataSourceMode', 'focus.remoteAccessState', 'focus.activeLocalOrigin')
   onSummaryDependencyChanged(): void {
-    this.loadToken += 1;
-    this.summaryReload.schedule();
+    this.page.scheduleReload();
   }
 
   private consumeTargetSection(deferredForRoute: boolean): void {
@@ -203,7 +221,7 @@ export struct SettingsCenterPanel {
         }
         this.extensionsScrollTimer = setTimeout(() => {
           this.extensionsScrollTimer = -1;
-          if (!this.disposed) {
+          if (!this.page.isDisposed) {
             this.homeScroller.scrollEdge(Edge.Bottom);
           }
         }, 60);
@@ -213,7 +231,7 @@ export struct SettingsCenterPanel {
         }
         this.appearanceScrollTimer = setTimeout(() => {
           this.appearanceScrollTimer = -1;
-          if (!this.disposed) {
+          if (!this.page.isDisposed) {
             const offset: number = this.accountCardHeightVp > 0
               ? this.accountCardHeightVp + KimiSpacing.MD
               : 88;
@@ -235,7 +253,7 @@ export struct SettingsCenterPanel {
       }
       this.deferredSubpageTimer = setTimeout(() => {
         this.deferredSubpageTimer = -1;
-        if (!this.disposed) {
+        if (!this.page.isDisposed) {
           this.openSubpage(subpage);
         }
       }, 0);
@@ -279,16 +297,17 @@ export struct SettingsCenterPanel {
   }
 
   private async loadSummaries(): Promise<void> {
-    this.loadToken += 1;
-    const token: number = this.loadToken;
-    const source: RemoteSourceSnapshot = DataSourceProvider.captureRemoteSource(undefined, '');
+    const source: RemoteSourceSnapshot = this.page.refreshSource();
+    const token: number = this.page.beginLoad(true, false);
     const ds: IRemoteDataSource = source.source;
     const demoMode: boolean = ds.getMode() === 'mock_demo';
     const localMode: boolean = ds.getMode() === 'live_local';
     const accessState: string = DataSourceProvider.getRemoteAccessState();
 
     if (!demoMode && !localMode && accessState === 'signed_out') {
-      this.applySignedOutSummary();
+      const signedOut: SettingsCenterSummary = new SettingsCenterSummary();
+      signedOut.subtitleHint = '应用内账号授权登录，连接多台受控电脑';
+      this.summary = signedOut;
       return;
     }
 
@@ -301,77 +320,34 @@ export struct SettingsCenterPanel {
     }
     this.summary = pending;
     const summary: SettingsCenterSummary = new SettingsCenterSummary();
-    const tasks: Promise<void>[] = [
+    await Promise.allSettled([
       this.collectIdentitySummary(ds, demoMode, localMode, summary),
       this.collectQuotaSummary(ds, demoMode, localMode, accessState, summary),
       this.collectDefaultsSummary(source, summary),
       this.collectDevicesSummary(ds, summary)
-    ];
-    await Promise.allSettled(tasks);
-    if (this.disposed || token !== this.loadToken || !DataSourceProvider.isRemoteSourceCurrent(source, false)) {
+    ]);
+    if (!this.page.isTokenCurrent(source, token)) {
       return;
     }
     this.summary = summary;
   }
 
-  private applySignedOutSummary(): void {
-    const signedOut: SettingsCenterSummary = new SettingsCenterSummary();
-    signedOut.subtitleHint = '应用内账号授权登录，连接多台受控电脑';
-    this.summary = signedOut;
-  }
-
   private async collectIdentitySummary(ds: IRemoteDataSource, demoMode: boolean, localMode: boolean,
     summary: SettingsCenterSummary): Promise<void> {
-    const infoSlot: AsyncSlot<OAuthUserInfo> = new AsyncSlot<OAuthUserInfo>();
-    const profileSlot: AsyncSlot<RelayUserProfile> = new AsyncSlot<RelayUserProfile>();
-    await Promise.allSettled([
-      ds.getOAuthUserInfo(undefined, '')
-        .then((result: OAuthUserInfoResult): void => {
-          if (result.kind === 'error' || result.userInfo === undefined) {
-            infoSlot.failed = true;
-            return;
-          }
-          infoSlot.value = result.userInfo;
-        })
-        .catch((): void => {
-          infoSlot.failed = true;
-        }),
-      localMode ? Promise.resolve() : ds.getRelayUser()
-        .then((value: RelayUserProfile): void => {
-          profileSlot.value = value;
-        })
-        .catch((): void => {
-          profileSlot.failed = true;
-        })
-    ]);
-    const info: OAuthUserInfo | undefined = infoSlot.value;
-    const profile: RelayUserProfile | undefined = profileSlot.value;
-    const oauthName: string = info !== undefined ? info.nickname : '';
-    const relayName: string = profile !== undefined ? profile.nickname : '';
-    const oauthLevel: string = info !== undefined ? info.userLevelName : '';
-    const relayLevel: string = profile !== undefined ? profile.userLevelName : '';
+    const identity: ResolvedAccountIdentity = await fetchAccountIdentity(
+      ds,
+      demoMode,
+      localMode,
+      '当前通过本机令牌直连，登录云端账号可跨公网连接多台电脑'
+    );
     if (localMode) {
       summary.connectionBadge = '本机直连';
       summary.connectionBadgeTone = 'success';
-      if (oauthName.length > 0) {
-        summary.nickname = oauthName;
-        summary.userLevel = oauthLevel;
-        summary.subtitleHint = '本机直连服务已连接';
-      } else {
-        summary.nickname = '本机直连服务已连接';
-        summary.userLevel = '';
-        summary.subtitleHint = '当前通过本机令牌直连，登录云端账号可跨公网连接多台电脑';
-      }
-      summary.accountFailed = false;
-      return;
     }
-    summary.nickname = oauthName.length > 0
-      ? oauthName
-      : (relayName.length > 0 ? relayName : (demoMode ? 'Demo 开发者' : '已登录'));
-    summary.userLevel = oauthLevel.length > 0
-      ? oauthLevel
-      : (relayLevel.length > 0 ? relayLevel : (demoMode ? '演示' : ''));
-    summary.accountFailed = infoSlot.failed && profileSlot.failed;
+    summary.nickname = identity.nickname;
+    summary.userLevel = identity.userLevel;
+    summary.subtitleHint = identity.subtitleHint;
+    summary.accountFailed = identity.failed;
   }
 
   private async collectQuotaSummary(ds: IRemoteDataSource, demoMode: boolean, localMode: boolean,
@@ -399,20 +375,8 @@ export struct SettingsCenterPanel {
     const snapshotSlot: AsyncSlot<GlobalConfigSnapshot> = new AsyncSlot<GlobalConfigSnapshot>();
     const modelsSlot: AsyncSlot<ModelAliasItem[]> = new AsyncSlot<ModelAliasItem[]>();
     await Promise.allSettled([
-      ds.getConfig('')
-        .then((value: GlobalConfigSnapshot): void => {
-          snapshotSlot.value = value;
-        })
-        .catch((): void => {
-          snapshotSlot.failed = true;
-        }),
-      ds.listModels('')
-        .then((value: ModelAliasItem[]): void => {
-          modelsSlot.value = value;
-        })
-        .catch((): void => {
-          modelsSlot.failed = true;
-        })
+      fillAsyncSlot(ds.getConfig(''), snapshotSlot),
+      fillAsyncSlot(ds.listModels(''), modelsSlot)
     ]);
     const snapshot: GlobalConfigSnapshot | undefined = snapshotSlot.value;
     const models: ModelAliasItem[] | undefined = modelsSlot.value;
@@ -450,28 +414,8 @@ export struct SettingsCenterPanel {
     }
   }
 
-  private defaultsRowValue(): string {
-    if (this.summary.modelsFailed) {
-      return '加载失败';
-    }
-    if (this.summary.loading && this.summary.defaultModelLabel.length === 0) {
-      return '同步中…';
-    }
-    return this.summary.defaultModelLabel;
-  }
-
-  private devicesRowValue(): string {
-    if (this.summary.devicesFailed) {
-      return '加载失败';
-    }
-    if (this.summary.loading && this.summary.devicesSummary.length === 0) {
-      return '同步中…';
-    }
-    return this.summary.devicesSummary;
-  }
-
   private failureTone(failed: boolean): string {
-    return failed ? this.palette().warningAmber : '';
+    return failed ? this.palette.warningAmber : '';
   }
 
   private formatQuotaSummary(result: OAuthUsageResult): string {
@@ -486,15 +430,6 @@ export struct SettingsCenterPanel {
       parts.push(`7d ${Math.round(result.quota.usages.limit7d.usedRatio * 100)}%`);
     }
     return parts.join(' · ');
-  }
-
-  private accountSubtitleText(): string {
-    if (this.summary.quotaSummary.length > 0) {
-      return this.summary.subtitleHint.length > 0
-        ? `${this.summary.subtitleHint} · ${this.summary.quotaSummary}`
-        : this.summary.quotaSummary;
-    }
-    return this.summary.subtitleHint;
   }
 
   private computerGroupTitle(): string {
@@ -513,12 +448,12 @@ export struct SettingsCenterPanel {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
           .fontSize(scaleChromeFontSize(26, this.prefs.appFontScale))
-          .fontColor([this.palette().textSecondary])
+          .fontColor([this.palette.textSecondary])
       }
       .width(42)
       .height(42)
       .borderRadius(21)
-      .backgroundColor(this.palette().canvasBg)
+      .backgroundColor(this.palette.canvasBg)
       .flexShrink(0)
 
       Column({ space: 3 }) {
@@ -527,7 +462,7 @@ export struct SettingsCenterPanel {
             .fontSize(scaleFontSize(KimiTypography.TITLE_SM, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(21, this.prefs.appFontScale))
             .fontWeight(600)
-            .fontColor(this.palette().textPrimary)
+            .fontColor(this.palette.textPrimary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .flexShrink(1)
@@ -549,30 +484,30 @@ export struct SettingsCenterPanel {
         .width('100%')
 
         if (this.summary.quotaSummary.length > 0) {
-          Text(this.accountSubtitleText())
+          Text(this.accountSubtitleText)
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().textTertiary)
+            .fontColor(this.palette.textTertiary)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         } else if (this.summary.loading) {
           Text('正在同步账号与额度…')
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().textTertiary)
+            .fontColor(this.palette.textTertiary)
             .maxLines(1)
         } else if (this.summary.subtitleHint.length > 0) {
           Text(this.summary.subtitleHint)
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().textTertiary)
+            .fontColor(this.palette.textTertiary)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         } else if (this.summary.quotaFailed) {
           Text('额度读取失败')
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().warningAmber)
+            .fontColor(this.palette.warningAmber)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -581,7 +516,7 @@ export struct SettingsCenterPanel {
           Text('账号资料加载失败')
             .fontSize(scaleFontSize(KimiTypography.MICRO, this.prefs.appFontScale))
             .lineHeight(scaleLineHeight(16, this.prefs.appFontScale))
-            .fontColor(this.palette().warningAmber)
+            .fontColor(this.palette.warningAmber)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -591,7 +526,7 @@ export struct SettingsCenterPanel {
 
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(16)
-        .fontColor([this.palette().textTertiary])
+        .fontColor([this.palette.textTertiary])
         .flexShrink(0)
     }
     .width('100%')
@@ -601,7 +536,7 @@ export struct SettingsCenterPanel {
     .attributeModifier(new RowPressFeedback(
       this.focus.isDarkTheme(),
       settingsCardBackground(this.focus.isDarkTheme(), this.isModalMode),
-      this.palette().surfacePressed
+      this.palette.surfacePressed
     ))
     .alignItems(VerticalAlign.Center)
     .onAreaChange((_oldArea: Area, newArea: Area) => {
@@ -619,7 +554,7 @@ export struct SettingsCenterPanel {
     Text(title)
       .fontSize(scaleChromeFontSize(KimiTypography.CAPTION, this.prefs.appFontScale))
       .fontWeight(FontWeight.Medium)
-      .fontColor(this.palette().textSecondary)
+      .fontColor(this.palette.textSecondary)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .width('100%')
@@ -628,175 +563,66 @@ export struct SettingsCenterPanel {
 
   @Builder
   private renderHome(): void {
-    Scroll(this.homeScroller) {
-      Column({ space: KimiSpacing.MD }) {
-        this.renderSectionHeading('这台手机')
+    SettingsScrollPage({
+      isDark: this.focus.isDarkTheme(),
+      bottomReserveVp: this.bottomReserveVp,
+      scroller: this.homeScroller
+    }) {
+      this.renderSectionHeading('这台手机')
 
-        this.renderAccountCard()
+      this.renderAccountCard()
 
-        SettingsPhonePreferencesSections({
-          isModalMode: this.isModalMode
+      SettingsPhonePreferencesSections({
+        isModalMode: this.isModalMode
+      })
+
+      SettingsGroupedCard({
+        isDark: this.focus.isDarkTheme(),
+        isModalMode: this.isModalMode
+      }) {
+        SettingsNavItemRow({
+          rowTitle: '关于与反馈',
+          rowValue: `v${this.versionName}`,
+          symbol: $r('sys.symbol.info_circle'),
+          isDark: this.focus.isDarkTheme(),
+          onTap: (): void => {
+            this.openSubpage('about');
+          }
         })
-
-        SettingsGroupedCard({
-          isDark: this.focus.isDarkTheme(),
-          isModalMode: this.isModalMode
-        }) {
-          SettingsNavItemRow({
-            rowTitle: '关于与反馈',
-            rowValue: `v${this.versionName}`,
-            symbol: $r('sys.symbol.info_circle'),
-            isDark: this.focus.isDarkTheme(),
-            onTap: (): void => {
-              this.openSubpage('about');
-            }
-          })
-        }
-
-        SettingsGroupedCard({
-          groupTitle: this.computerGroupTitle(),
-          isDark: this.focus.isDarkTheme(),
-          isModalMode: this.isModalMode
-        }) {
-          SettingsNavItemRow({
-            rowTitle: '智能体与会话',
-            rowValue: this.defaultsRowValue(),
-            valueTone: this.failureTone(this.summary.modelsFailed),
-            symbol: $r('sys.symbol.star_fill'),
-            isDark: this.focus.isDarkTheme(),
-            onTap: (): void => {
-              this.openSubpage('defaults');
-            }
-          })
-          SettingsRowDivider({ isDark: this.focus.isDarkTheme(), insetLeading: 48 })
-          SettingsMcpFoldCard({
-            isModalMode: this.isModalMode,
-            expandSignal: this.mcpExpandSignal
-          })
-          SettingsRowDivider({ isDark: this.focus.isDarkTheme(), insetLeading: 48 })
-          SettingsNavItemRow({
-            rowTitle: '设备与 SSH',
-            rowValue: this.devicesRowValue(),
-            valueTone: this.failureTone(this.summary.devicesFailed),
-            symbol: $r('sys.symbol.desktop'),
-            isDark: this.focus.isDarkTheme(),
-            onTap: (): void => {
-              this.openSubpage('devices');
-            }
-          })
-        }
       }
-      .width('100%')
-      .padding({
-        left: KimiSpacing.MD,
-        right: KimiSpacing.MD,
-        top: KimiSpacing.SM,
-        bottom: this.bottomReserveVp
-      })
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette().canvasBg)
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
-    .align(Alignment.Top)
-  }
 
-  @Builder
-  private renderModalSubpageContent(page: SettingsSubpageId): void {
-    if (page === 'account') {
-      AccountQuotaSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'about') {
-      AboutSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp,
-        onOpenDeveloper: (): void => {
-          this.openSubpage('developer');
-        },
-        onOpenSubpage: (target: SettingsSubpageId): void => {
-          this.openSubpage(target);
-        }
-      })
-    } else if (page === 'feedback') {
-      FeedbackSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'user_agreement') {
-      LegalDocumentSubpage({
-        kind: 'user_agreement',
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'privacy_policy') {
-      LegalDocumentSubpage({
-        kind: 'privacy_policy',
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'developer') {
-      DeveloperOptionsSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'defaults') {
-      NewSessionDefaultsSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp,
-        onOpenSubpage: (target: SettingsSubpageId): void => {
-          this.openSubpage(target);
-        }
-      })
-    } else if (page === 'default_model') {
-      ModelSelectionSubpage({
-        mode: 'default',
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'secondary_model') {
-      ModelSelectionSubpage({
-        mode: 'secondary',
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'providers') {
-      ProvidersSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'ssh_host_editor') {
-      SshHostEditorSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp,
-        onDone: (): void => {
-          this.popModalSubpage();
-        }
-      })
-    } else if (page === 'archived_sessions') {
-      SessionMaintenanceSubpage({
-        kind: 'archived',
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else if (page === 'cleanup_sessions') {
-      SessionMaintenanceSubpage({
-        kind: 'cleanup',
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp
-      })
-    } else {
-      DevicesSshSubpage({
-        isModalMode: true,
-        bottomReserveVp: this.bottomReserveVp,
-        onOpenRoute: this.onOpenRoute,
-        onOpenSubpage: (target: SettingsSubpageId): void => {
-          this.openSubpage(target);
-        },
-        onRequestClose: this.onRequestClose
-      })
+      SettingsGroupedCard({
+        groupTitle: this.computerGroupTitle(),
+        isDark: this.focus.isDarkTheme(),
+        isModalMode: this.isModalMode
+      }) {
+        SettingsNavItemRow({
+          rowTitle: '智能体与会话',
+          rowValue: this.defaultsRowValue,
+          valueTone: this.failureTone(this.summary.modelsFailed),
+          symbol: $r('sys.symbol.star_fill'),
+          isDark: this.focus.isDarkTheme(),
+          onTap: (): void => {
+            this.openSubpage('defaults');
+          }
+        })
+        SettingsRowDivider({ isDark: this.focus.isDarkTheme(), insetLeading: 48 })
+        SettingsMcpFoldCard({
+          isModalMode: this.isModalMode,
+          expandSignal: this.mcpExpandSignal
+        })
+        SettingsRowDivider({ isDark: this.focus.isDarkTheme(), insetLeading: 48 })
+        SettingsNavItemRow({
+          rowTitle: '设备与 SSH',
+          rowValue: this.devicesRowValue,
+          valueTone: this.failureTone(this.summary.devicesFailed),
+          symbol: $r('sys.symbol.desktop'),
+          isDark: this.focus.isDarkTheme(),
+          onTap: (): void => {
+            this.openSubpage('devices');
+          }
+        })
+      }
     }
   }
 
@@ -813,18 +639,30 @@ export struct SettingsCenterPanel {
         })
 
         Column() {
-          this.renderModalSubpageContent(parseSettingsSubpageId(name) ?? 'account')
+          SettingsSubpageHost({
+            page: parseSettingsSubpageId(name) ?? 'account',
+            isModalMode: true,
+            bottomReserveVp: this.bottomReserveVp,
+            onOpenRoute: this.onOpenRoute,
+            onOpenSubpage: (target: SettingsSubpageId): void => {
+              this.openSubpage(target);
+            },
+            onRequestClose: this.onRequestClose,
+            onDone: (): void => {
+              this.popModalSubpage();
+            }
+          })
         }
         .layoutWeight(1)
         .width('100%')
-        .backgroundColor(this.palette().canvasBg)
+        .backgroundColor(this.palette.canvasBg)
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.palette().canvasBg)
+      .backgroundColor(this.palette.canvasBg)
     }
     .hideTitleBar(true)
-    .backgroundColor(this.palette().canvasBg)
+    .backgroundColor(this.palette.canvasBg)
     .onBackPressed((): boolean => {
       return this.popModalSubpage();
     })
@@ -839,7 +677,7 @@ export struct SettingsCenterPanel {
           }
           .width('100%')
           .height('100%')
-          .backgroundColor(this.palette().canvasBg)
+          .backgroundColor(this.palette.canvasBg)
         }
         .mode(NavigationMode.Stack)
         .hideTitleBar(true)
@@ -847,13 +685,13 @@ export struct SettingsCenterPanel {
         .navDestination(this.renderModalNavDestination)
         .width('100%')
         .height('100%')
-        .backgroundColor(this.palette().canvasBg)
+        .backgroundColor(this.palette.canvasBg)
       } else {
         this.renderHome()
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette().canvasBg)
+    .backgroundColor(this.palette.canvasBg)
   }
 }

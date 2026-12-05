@@ -72,3 +72,9 @@ export {
   QuotaUsageMeterLine,
   resolveQuotaBarTone
 } from './src/main/ets/components/QuotaUsageCard';
+export {
+  isBlankSandboxUrl,
+  OFFLINE_SANDBOX_CSP,
+  sanitizeHtmlMarkup,
+  sanitizeSvgMarkup
+} from './src/main/ets/utils/SandboxMarkup';

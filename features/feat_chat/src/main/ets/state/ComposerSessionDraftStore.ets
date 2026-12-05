@@ -11,7 +11,7 @@ export interface ComposerDraftSnapshot {
   quoteComment?: string;
 }
 
-function copyDraft(draft: ComposerDraftSnapshot): ComposerDraftSnapshot {
+function cloneComposerDraft(draft: ComposerDraftSnapshot): ComposerDraftSnapshot {
   return {
     draftText: draft.draftText,
     selectedFiles: draft.selectedFiles.slice(),
@@ -49,12 +49,12 @@ export class ComposerSessionDraftStore {
     }
     this.entries.delete(sessionKey);
     this.entries.set(sessionKey, draft);
-    return copyDraft(draft);
+    return cloneComposerDraft(draft);
   }
 
   set(sessionKey: string, draft: ComposerDraftSnapshot): void {
     this.entries.delete(sessionKey);
-    this.entries.set(sessionKey, copyDraft(draft));
+    this.entries.set(sessionKey, cloneComposerDraft(draft));
     if (this.entries.size > COMPOSER_DRAFT_LIMIT) {
       const oldest = this.entries.keys().next();
       if (!oldest.done) {

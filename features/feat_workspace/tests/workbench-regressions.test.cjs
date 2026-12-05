@@ -49,6 +49,7 @@ const network = { '@kit.ArkTS': { JSON } };
 Object.assign(network, execute(read(networkModels, 'ProtocolEnvelope')));
 Object.assign(network, execute(read(networkModels, 'ConversationModels')));
 Object.assign(network, execute(read(networkModels, 'InteractionAndTaskModels')));
+Object.assign(network, execute(read(networkModels, 'DomainLabels')));
 const models = execute(read(workspace, 'WorkspaceModels'), {
   '@kimi/core_network': network,
   '@kimi/core_design': {}
@@ -293,12 +294,18 @@ test('task list and Todo snapshot start without runtime subscription; live Todo 
   subscription.resolve({ release: async () => {} });
 });
 
+const sandboxMarkupPath = path.join(repo, 'commons/core_design/src/main/ets/utils/SandboxMarkup.ets');
+
 function renderMermaid(diagram) {
+  const markupExports = execute(fs.readFileSync(sandboxMarkupPath, 'utf8'));
   const source = fs.readFileSync(sandbox, 'utf8');
-  const start = source.indexOf('const SANDBOX_STATIC_CSP');
-  const end = source.indexOf('function isBlankSandboxUrl');
+  const start = source.indexOf('const SANDBOX_MERMAID_CSP');
+  const end = source.indexOf('@ComponentV2');
   assert.ok(start >= 0 && end > start);
-  const { buildSandboxDocument } = execute(`${source.slice(start, end)}\nexport { buildSandboxDocument };`);
+  const preamble = `import { OFFLINE_SANDBOX_CSP, sanitizeHtmlMarkup, sanitizeSvgMarkup } from '@kimi/core_design';\n`;
+  const { buildSandboxDocument } = execute(`${preamble}${source.slice(start, end)}\nexport { buildSandboxDocument };`, {
+    '@kimi/core_design': markupExports
+  });
   const html = buildSandboxDocument('mermaid', diagram, false, 100);
   const script = /<script>([\s\S]+)<\/script>/.exec(html)?.[1];
   assert.ok(script);
